@@ -1,12 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="privileged_features_header">高级录屏控制</string>
+    <string name="privileged_backend_shizuku" translatable="false">Shizuku</string>
+    <string name="privileged_backend_dhizuku" translatable="false">Dhizuku</string>
     <string name="privileged_backend_root">Root</string>
-    <string name="privileged_backend_summary">选择 Shizuku 或 Root 权限。Root 需要设备已获取 Root，并在 Root 管理器中授权。录制期间无法切换。</string>
+    <string name="privileged_backend_summary">选择 Shizuku、Dhizuku 或 Root 权限。Root 需要设备已获取 Root，并在 Root 管理器中授权。录制期间无法切换。</string>
     <string name="privileged_status_title">权限状态</string>
     <string name="privileged_root_requesting">等待 Root 授权…</string>
     <string name="privileged_root_granted">已获得 Root 权限</string>
     <string name="privileged_root_unavailable">Root 不可用或授权被拒绝，点击重试</string>
+    <string name="privileged_dhizuku_requesting">正在等待 Dhizuku 授权…</string>
+    <string name="privileged_dhizuku_granted">已获得 Dhizuku 授权</string>
+    <string name="privileged_dhizuku_limited">已获得 Dhizuku 授权 — 系统选项需要 Shizuku 或 Root</string>
+    <string name="privileged_dhizuku_waiting">Dhizuku 可用，点击授权</string>
+    <string name="privileged_dhizuku_unavailable">Dhizuku 未安装或未激活</string>
+    <string name="privileged_permissions_granted_title">权限已就绪</string>
+    <string name="privileged_permissions_granted_text">屏幕录制访问权限和所有必需权限已授予。</string>
     <string name="app_name">屏幕录制</string>
     <string name="activity_about_title">关于</string>
     <string name="AboutActivity_title">关于</string>
@@ -49,6 +58,8 @@
     <string name="AboutActivity_update_available">发现新版本：%1$s</string>
     <string name="AboutActivity_update_error">无法检查更新</string>
     <string name="AboutActivity_dialog_update_title">发现新版本</string>
+    <string name="AboutActivity_dialog_update_notes_header">更新内容</string>
+    <string name="AboutActivity_dialog_update_no_notes">此版本未提供发行说明。</string>
     <string name="AboutActivity_dialog_update_msg">版本 %1$s 已在 GitHub 发布。\n\n更新日志：\n%2$s</string>
     <string name="AboutActivity_dialog_update_btn_download">下载</string>
     <string name="AboutActivity_dialog_update_btn_cancel">取消</string>
@@ -204,9 +215,16 @@
     <string name="SettingsBottomSheet_language_system">系统语言</string>
     <string name="SettingsBottomSheet_language_btn_ok">确定</string>
     <string name="SettingsBottomSheet_language_btn_cancel">取消</string>
+    <string name="SettingsBottomSheet_storage_permission_failed">无法保留对所选取文件夹的访问权限。请选择可授予永久访问权限的文件夹。</string>
+    <string name="camera_preview_notification_title">摄像头预览已启用</string>
+    <string name="camera_preview_unavailable">无法启动摄像头预览。请检查摄像头权限，关闭其他正在使用摄像头的应用，然后重试。</string>
+    <string name="camera_preview_permission_required">预览需要摄像头权限。</string>
     <string name="overlay_camera_desc_switch">切换前后摄像头</string>
     <string name="overlay_camera_desc_close">关闭摄像头悬浮窗</string>
     <string name="overlay_camera_desc_resize">调整摄像头尺寸</string>
+    <string name="video_item_date_format">yyyy年M月d日</string>
+    <string name="video_item_size_mb_format">%.1f MB</string>
+    <string name="video_quality_p_format">%1$dp</string>
     <string name="CameraOverlay_desc_switch">切换前后摄像头</string>
     <string name="CameraOverlay_desc_close">关闭摄像头悬浮窗</string>
     <string name="CameraOverlay_desc_resize">调整摄像头尺寸</string>
@@ -321,9 +339,10 @@
     <string name="ConfigManager_storage_default">默认路径 (DCIM/ScreenRecorder)</string>
     <string name="ConfigManager_storage_custom">自定义: %1$s</string>
     <string name="LocaleHelper_language_system">系统语言</string>
+    <string name="recording_countdown_failed">无法显示倒计时。录制未开始。请重试。</string>
+    <string name="countdown_skip_timer">跳过计时器</string>
+    <string name="countdown_cancel">取消</string>
     <string name="sheet_settings_encoder_av1">AV1</string>
-    <string name="sheet_settings_hide_floating_ball_title">录制时隐藏悬浮球</string>
-    <string name="sheet_settings_hide_floating_ball_summary">在全屏或单个应用录制期间将悬浮控制项从视频中隐藏；通知栏仍可控制，暂停或停止后会自动重新显示。</string>
     <string name="RecordingSessionStore_title">录屏已中断</string>
     <string name="RecordingSessionStore_recovered">录屏保存完成前，应用已关闭。现在视频已保存。</string>
     <string name="RecordingSessionStore_removed">录屏无法完成。未完成的视频无法恢复，已被删除。</string>

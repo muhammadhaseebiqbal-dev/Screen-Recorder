@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
+import android.util.Log
 import android.view.WindowManager
 import com.haseeb.recorder.data.ConfigManager
 import com.haseeb.recorder.recording.RecordingStateManager
@@ -21,12 +22,15 @@ class RecordingOverlayService : Service(), RecordingOverlayController, Recording
 
     companion object {
         const val ACTION_OVERLAY_CONFIG_CHANGED = "com.haseeb.recorder.ACTION_OVERLAY_CONFIG_CHANGED"
+        private const val TAG = "RecordingOverlayService"
     }
 
     private var windowManager: WindowManager? = null
     private lateinit var configManager: ConfigManager
     private var currentWindow: RecordingOverlayWindow? = null
     private var currentStyle: String = ConfigManager.OVERLAY_STYLE_HORIZONTAL
+    private var currentThemeMode: String = ConfigManager.THEME_SYSTEM
+    private var currentDynamicColors: Boolean = ConfigManager.DEFAULT_DYNAMIC_COLORS
 
     private val configReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -49,9 +53,7 @@ class RecordingOverlayService : Service(), RecordingOverlayController, Recording
         configManager = ConfigManager(this)
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
 
-        val activeCount = getActiveSubOptionsCount()
-        val isRadial = (configManager.overlayStyle == ConfigManager.OVERLAY_STYLE_RADIAL) && (activeCount >= 3)
-        currentStyle = if (isRadial) ConfigManager.OVERLAY_STYLE_RADIAL else ConfigManager.OVERLAY_STYLE_HORIZONTAL
+        currentStyle = resolveTargetStyle()
 
         attachOverlayWindow(currentStyle)
 
@@ -77,7 +79,8 @@ class RecordingOverlayService : Service(), RecordingOverlayController, Recording
             stopSelf()
             return START_NOT_STICKY
         }
-        currentWindow?.onRecordingStateChanged()
+        ensureOverlayWindow()
+        notifyWindowStateChanged()
         return START_NOT_STICKY
     }
 
@@ -85,7 +88,35 @@ class RecordingOverlayService : Service(), RecordingOverlayController, Recording
      * Callback from RecordingStateManager when any recording property changes.
      */
     override fun onStateChanged() {
-        currentWindow?.onRecordingStateChanged()
+        val shouldRun = FloatingBarPolicy.shouldRunOverlayService(
+            isRecording = RecordingStateManager.isRecording,
+            isStarting = ScreenRecordService.isStarting,
+            isOverlayEnabledDuringRecording = configManager.isRecordingOverlayEnabled,
+            isAlwaysShowEnabled = configManager.isAlwaysShowFloatingBarEnabled,
+            hasOverlayPermission = Settings.canDrawOverlays(this)
+        )
+        if (!shouldRun) {
+            stopSelf()
+            return
+        }
+        val targetStyle = resolveTargetStyle()
+        if (targetStyle != currentStyle || currentWindow?.isAttached() != true) {
+            currentStyle = targetStyle
+            attachOverlayWindow(targetStyle)
+        } else {
+            notifyWindowStateChanged()
+        }
+    }
+
+    /*
+     * Refreshes the attached overlay without letting a UI fault crash recording.
+     */
+    private fun notifyWindowStateChanged() {
+        try {
+            currentWindow?.onRecordingStateChanged()
+        } catch (t: Throwable) {
+            Log.e(TAG, "Overlay state refresh failed", t)
+        }
     }
 
     /*
@@ -94,13 +125,22 @@ class RecordingOverlayService : Service(), RecordingOverlayController, Recording
     private fun attachOverlayWindow(style: String) {
         val wm = windowManager ?: return
         currentWindow?.dismiss()
+        currentThemeMode = configManager.themeMode
+        currentDynamicColors = configManager.isDynamicColorsEnabled
         val window: RecordingOverlayWindow = if (style == ConfigManager.OVERLAY_STYLE_RADIAL) {
             RadialOverlayWindow(this, wm, this)
         } else {
             HorizontalOverlayWindow(this, wm, this)
         }
         currentWindow = window
-        window.show()
+        try {
+            window.show()
+        } catch (t: Throwable) {
+            // A broken overlay must never take down the recording process.
+            Log.e(TAG, "Unable to show recording overlay", t)
+            try { window.dismiss() } catch (_: Throwable) {}
+            currentWindow = null
+        }
     }
 
     /*
@@ -119,29 +159,43 @@ class RecordingOverlayService : Service(), RecordingOverlayController, Recording
             return
         }
 
-        val activeCount = getActiveSubOptionsCount()
-        val targetRadial = (configManager.overlayStyle == ConfigManager.OVERLAY_STYLE_RADIAL) && (activeCount >= 3)
-        val targetStyle = if (targetRadial) ConfigManager.OVERLAY_STYLE_RADIAL else ConfigManager.OVERLAY_STYLE_HORIZONTAL
+        val targetStyle = resolveTargetStyle()
+        val themeChanged = currentThemeMode != configManager.themeMode ||
+            currentDynamicColors != configManager.isDynamicColorsEnabled
 
-        if (targetStyle != currentStyle) {
+        if (targetStyle != currentStyle || themeChanged || currentWindow?.isAttached() != true) {
             currentStyle = targetStyle
             attachOverlayWindow(currentStyle)
         } else {
-            currentWindow?.onConfigurationChanged()
+            try {
+                currentWindow?.onConfigurationChanged()
+            } catch (t: Throwable) {
+                Log.e(TAG, "Overlay configuration update failed", t)
+            }
         }
     }
 
-    /*
-     * Calculates the count of active action button options configured by the user.
-     */
-    private fun getActiveSubOptionsCount(): Int {
-        var count = 0
-        if (configManager.isOverlayShowPauseEnabled) count++
-        if (configManager.isOverlayShowStopEnabled) count++
-        if (configManager.isOverlayShowMuteEnabled) count++
-        if (configManager.isOverlayShowCameraEnabled) count++
-        if (configManager.isOverlayShowDrawEnabled) count++
-        return count
+    private fun resolveTargetStyle(): String {
+        val mode = FloatingBarPolicy.resolveMode(
+            isRecording = RecordingStateManager.isRecording,
+            isStarting = ScreenRecordService.isStarting,
+            isPaused = RecordingStateManager.isPaused,
+            isCountingDown = RecordingStateManager.isCountingDown
+        )
+        // Persistent launcher must be identical regardless of Horizontal/Radial selection.
+        return if (mode == FloatingBarPolicy.OverlayMode.IDLE_READY) {
+            ConfigManager.OVERLAY_STYLE_HORIZONTAL
+        } else {
+            configManager.overlayStyle
+        }
+    }
+
+    private fun ensureOverlayWindow() {
+        val targetStyle = resolveTargetStyle()
+        if (currentWindow == null || currentWindow?.isAttached() != true || targetStyle != currentStyle) {
+            currentStyle = targetStyle
+            attachOverlayWindow(currentStyle)
+        }
     }
 
     /*
@@ -158,11 +212,6 @@ class RecordingOverlayService : Service(), RecordingOverlayController, Recording
      * Returns whether a recording session is actively running.
      */
     override fun isRecording(): Boolean = RecordingStateManager.isRecording
-
-    /*
-     * Returns whether the floating ball should be excluded from captured video while recording.
-     */
-    override fun isHideFloatingBallEnabled(): Boolean = configManager.isHideFloatingBallWhileRecording
 
     /*
      * Returns whether OS surface screenshot-skip permission is available on this device.
@@ -248,7 +297,8 @@ class RecordingOverlayService : Service(), RecordingOverlayController, Recording
         FloatingBarPolicy.resolveMode(
             isRecording = RecordingStateManager.isRecording,
             isStarting = ScreenRecordService.isStarting,
-            isPaused = RecordingStateManager.isPaused
+            isPaused = RecordingStateManager.isPaused,
+            isCountingDown = RecordingStateManager.isCountingDown
         )
 
     override fun onStartRecordingClicked() {
@@ -265,6 +315,7 @@ class RecordingOverlayService : Service(), RecordingOverlayController, Recording
 
     override fun onDismissIdleOverlayClicked() {
         if (!RecordingStateManager.isRecording && !ScreenRecordService.isStarting) {
+            configManager.isAlwaysShowFloatingBarEnabled = false
             stopSelf()
         }
     }
@@ -280,7 +331,13 @@ class RecordingOverlayService : Service(), RecordingOverlayController, Recording
             unregisterReceiver(configReceiver)
         } catch (_: Exception) {}
 
-        currentWindow?.dismiss()
+        currentWindow?.let { window ->
+            try {
+                window.dismiss()
+            } catch (t: Throwable) {
+                Log.w(TAG, "Overlay dismiss failed", t)
+            }
+        }
         currentWindow = null
         windowManager = null
     }

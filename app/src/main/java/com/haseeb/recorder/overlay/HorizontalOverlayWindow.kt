@@ -4,6 +4,8 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.Color
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Handler
@@ -16,11 +18,14 @@ import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
-import androidx.appcompat.view.ContextThemeWrapper
+import androidx.core.content.ContextCompat
 import androidx.interpolator.view.animation.FastOutSlowInInterpolator
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.color.MaterialColors
 import com.haseeb.recorder.R
+import com.haseeb.recorder.data.ConfigManager
 import com.haseeb.recorder.databinding.OverlayRecordingBinding
+import com.haseeb.recorder.util.OverlayTheme
 import kotlin.math.abs
 
 /*
@@ -32,6 +37,7 @@ class HorizontalOverlayWindow(
     private val controller: RecordingOverlayController
 ) : RecordingOverlayWindow {
 
+    private val configManager = ConfigManager(context)
     private var binding: OverlayRecordingBinding? = null
     private var rootView: View? = null
     private lateinit var params: WindowManager.LayoutParams
@@ -48,6 +54,7 @@ class HorizontalOverlayWindow(
     private var windowXAnimator: ValueAnimator? = null
     private var alphaAnimator: ValueAnimator? = null
     private var moveAnimator: ValueAnimator? = null
+    private val dismissTarget = OverlayDismissTarget(context, windowManager)
 
     private val autoCollapseHandler = Handler(Looper.getMainLooper())
     private val autoCollapseRunnable = Runnable { collapseOverlay() }
@@ -60,12 +67,7 @@ class HorizontalOverlayWindow(
      */
     override fun show() {
         updateScreenBounds()
-        val baseThemed = ContextThemeWrapper(context, R.style.Theme_ScreenRecorder)
-        val themedContext = if (com.google.android.material.color.DynamicColors.isDynamicColorAvailable()) {
-            com.google.android.material.color.DynamicColors.wrapContextIfAvailable(baseThemed)
-        } else {
-            baseThemed
-        }
+        val themedContext = OverlayTheme.wrap(context, configManager)
         val inflater = LayoutInflater.from(themedContext)
         val b = OverlayRecordingBinding.inflate(inflater)
         binding = b
@@ -74,24 +76,16 @@ class HorizontalOverlayWindow(
         setupLayoutParams()
         setupButtons(b)
         applyTouchHandling(b.timerContainer)
-        applyIdleTouchHandling(b.idleDragHandle)
-        applyIdleTouchHandling(b.btnIdleRecord) {
-            if (controller.getOverlayMode() == FloatingBarPolicy.OverlayMode.IDLE_READY) {
-                controller.onStartRecordingClicked()
-            }
-        }
-        applyIdleTouchHandling(b.btnIdleDismiss) {
-            controller.onDismissIdleOverlayClicked()
-        }
+        setupIdleBubbleBehavior(b)
 
         try {
             windowManager.addView(rootView, params)
         } catch (_: Exception) {}
 
+        applyCaptureVisibility()
         updateControlsState()
         synchronizeTimer()
         synchronizeDotAnimation()
-        applyCaptureVisibility()
         startDockInactivityTimer()
     }
 
@@ -105,6 +99,7 @@ class HorizontalOverlayWindow(
         windowXAnimator?.cancel()
         alphaAnimator?.cancel()
         moveAnimator?.cancel()
+        dismissTarget.hide()
 
         rootView?.let {
             try {
@@ -119,23 +114,25 @@ class HorizontalOverlayWindow(
      * Updates recording status timer, red dot pulse, and action button states.
      */
     override fun onRecordingStateChanged() {
+        applyCaptureVisibility()
         updateControlsState()
         synchronizeTimer()
         synchronizeDotAnimation()
-        applyCaptureVisibility()
     }
 
     /*
      * Refreshes button visibility options and divider appearance based on latest configuration.
      */
     override fun onConfigurationChanged() {
-        updateControlsState()
         applyCaptureVisibility()
+        updateControlsState()
     }
+
+    override fun isAttached(): Boolean = rootView?.windowToken != null
 
     private fun applyCaptureVisibility() {
         val mode = OverlayCaptureExclusion.resolveMode(
-            hideEnabled = controller.isHideFloatingBallEnabled(),
+            hideEnabled = true,
             isRecording = controller.isRecording(),
             isPaused = controller.isPaused(),
             canSkipScreenshot = controller.canSkipScreenshot()
@@ -235,17 +232,29 @@ class HorizontalOverlayWindow(
      * Synchronizes chronometer widget directly from controller base timestamp.
      */
     private fun synchronizeTimer() {
-        val timer = binding?.timer ?: return
-        when (controller.getOverlayMode()) {
-            FloatingBarPolicy.OverlayMode.RECORDING -> {
-                timer.base = controller.getChronometerBase()
-                timer.start()
+        val b = binding ?: return
+        val timer = b.timer ?: return
+        try {
+            when (controller.getOverlayMode()) {
+                FloatingBarPolicy.OverlayMode.RECORDING -> {
+                    // Make sure the timer is visible even if a previous state hid it.
+                    b.root.visibility = View.VISIBLE
+                    b.timerContainer.visibility = View.VISIBLE
+                    b.idleContainer.visibility = View.GONE
+                    timer.base = controller.getChronometerBase()
+                    timer.start()
+                }
+                FloatingBarPolicy.OverlayMode.PAUSED -> {
+                    b.root.visibility = View.VISIBLE
+                    b.timerContainer.visibility = View.VISIBLE
+                    b.idleContainer.visibility = View.GONE
+                    timer.base = controller.getChronometerBase()
+                    timer.stop()
+                }
+                else -> timer.stop()
             }
-            FloatingBarPolicy.OverlayMode.PAUSED -> {
-                timer.base = controller.getChronometerBase()
-                timer.stop()
-            }
-            else -> timer.stop()
+        } catch (t: Throwable) {
+            android.util.Log.e("HorizontalOverlay", "Timer update failed", t)
         }
     }
 
@@ -281,8 +290,18 @@ class HorizontalOverlayWindow(
     private fun updateControlsState() {
         val b = binding ?: return
         val mode = controller.getOverlayMode()
-        val isIdleOrStarting = mode == FloatingBarPolicy.OverlayMode.IDLE_READY ||
+        // The idle ball must never be visible once a countdown or recording startup begins.
+        if (mode == FloatingBarPolicy.OverlayMode.COUNTDOWN ||
             mode == FloatingBarPolicy.OverlayMode.STARTING
+        ) {
+            autoCollapseHandler.removeCallbacks(autoCollapseRunnable)
+            moveAnimator?.cancel()
+            isExpanded = false
+            b.root.visibility = View.GONE
+            return
+        }
+        b.root.visibility = View.VISIBLE
+        val isIdleOrStarting = mode == FloatingBarPolicy.OverlayMode.IDLE_READY
         if (isIdleOrStarting) {
             autoCollapseHandler.removeCallbacks(autoCollapseRunnable)
             moveAnimator?.cancel()
@@ -291,6 +310,11 @@ class HorizontalOverlayWindow(
             b.dividerControls.visibility = View.GONE
             b.timerContainer.visibility = View.GONE
             b.idleContainer.visibility = View.VISIBLE
+            b.idleContainer.setPadding(0, 0, 0, 0)
+            b.rootCard.setCardBackgroundColor(ColorStateList.valueOf(Color.TRANSPARENT))
+            b.rootCard.setRadius(0f)
+            b.rootCard.setCardElevation(0f)
+            b.rootCard.setStrokeWidth(0)
             val ready = mode == FloatingBarPolicy.OverlayMode.IDLE_READY
             b.btnIdleRecord.isEnabled = ready
             b.btnIdleRecord.alpha = if (ready) 1.0f else 0.5f
@@ -299,6 +323,12 @@ class HorizontalOverlayWindow(
         }
 
         b.idleContainer.visibility = View.GONE
+        b.rootCard.setCardBackgroundColor(
+            ColorStateList.valueOf(resolveSurfaceContainerHighColor(b.rootCard))
+        )
+        b.rootCard.setRadius(24f)
+        b.rootCard.setCardElevation(0f)
+        b.rootCard.setStrokeWidth(0)
         b.timerContainer.visibility = View.VISIBLE
         val showPause = controller.isShowPauseEnabled()
         val showStop = controller.isShowStopEnabled()
@@ -349,6 +379,23 @@ class HorizontalOverlayWindow(
         b.btnDraw.isChecked = isDrawOn
     }
 
+    /*
+     * Resolves the Material surface colour without passing a theme attribute to
+     * Context.getColor(), which throws Resources.NotFoundException because an
+     * attribute id is not a colour resource.
+     */
+    private fun resolveSurfaceContainerHighColor(view: View): Int {
+        return try {
+            MaterialColors.getColor(view, R.attr.colorSurfaceContainerHigh)
+        } catch (_: Throwable) {
+            try {
+                ContextCompat.getColor(context, R.color.colorSurfaceContainerHigh)
+            } catch (_: Throwable) {
+                Color.DKGRAY
+            }
+        }
+    }
+
     private fun edgeMarginPx(): Int {
         val density = context.resources.displayMetrics.density
         return maxOf((8 * density).toInt(), leftInsetPx, rightInsetPx)
@@ -365,9 +412,82 @@ class HorizontalOverlayWindow(
         return w to h
     }
 
-    private fun applyIdleTouchHandling(targetView: View, onTap: (() -> Unit)? = null) {
-        attachDragAndTapTouchListener(targetView) {
-            onTap?.invoke()
+    private fun setupIdleBubbleBehavior(b: OverlayRecordingBinding) {
+        val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+        var initialX = 0
+        var initialY = 0
+        var touchDownRawX = 0f
+        var touchDownRawY = 0f
+        var dragOriginRawX = 0f
+        var dragOriginRawY = 0f
+        var isDragging = false
+
+        b.btnIdleRecord.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    wakeUpOverlay()
+                    updateScreenBounds()
+                    initialX = params.x
+                    initialY = params.y
+                    touchDownRawX = event.rawX
+                    touchDownRawY = event.rawY
+                    dragOriginRawX = event.rawX
+                    dragOriginRawY = event.rawY
+                    isDragging = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val slopDx = event.rawX - touchDownRawX
+                    val slopDy = event.rawY - touchDownRawY
+                    if (!isDragging && (abs(slopDx) > touchSlop || abs(slopDy) > touchSlop)) {
+                        isDragging = true
+                        dragOriginRawX = event.rawX
+                        dragOriginRawY = event.rawY
+                    }
+                    if (isDragging) {
+                        if (controller.getOverlayMode() == FloatingBarPolicy.OverlayMode.IDLE_READY) dismissTarget.show()
+                        dismissTarget.setHighlighted(dismissTarget.contains(event.rawX, event.rawY))
+                        val (currentWidth, currentHeight) = currentMeasuredSize()
+                        val dx = kotlin.math.round(event.rawX - dragOriginRawX).toInt()
+                        val dy = kotlin.math.round(event.rawY - dragOriginRawY).toInt()
+                        params.x = OverlayMath.clampX(initialX + dx, currentWidth, screenWidth, 0)
+                        params.y = OverlayMath.clampY(initialY + dy, currentHeight, screenHeight, topInsetPx, bottomInsetPx)
+                        updateViewLayoutSafe()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    dismissTarget.hide()
+                    if (isDragging) {
+                        val overDismiss = event.actionMasked == MotionEvent.ACTION_UP &&
+                            controller.getOverlayMode() == FloatingBarPolicy.OverlayMode.IDLE_READY &&
+                            dismissTarget.contains(event.rawX, event.rawY)
+                        if (overDismiss) {
+                            controller.onDismissIdleOverlayClicked()
+                        } else {
+                            wakeUpOverlay()
+                            val (w, _) = currentMeasuredSize()
+                            val targetX = OverlayMath.calculateReleaseSnapX(
+                                currentX = params.x,
+                                viewWidth = w,
+                                screenWidth = screenWidth,
+                                edgeMarginPx = edgeMarginPx(),
+                                edgeMagnetPx = edgeMagnetPx()
+                            )
+                            animateWindowPositionX(params.x, targetX) { startDockInactivityTimer() }
+                        }
+                    } else if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        if (controller.getOverlayMode() == FloatingBarPolicy.OverlayMode.IDLE_READY) {
+                            controller.onStartRecordingClicked()
+                        }
+                        v.performClick()
+                    } else {
+                        startDockInactivityTimer()
+                    }
+                    true
+                }
+                else -> false
+            }
         }
     }
 

@@ -21,11 +21,6 @@ interface RecordingOverlayController {
     fun isRecording(): Boolean
 
     /*
-     * Returns whether the floating ball should be excluded from captured video while recording.
-     */
-    fun isHideFloatingBallEnabled(): Boolean
-
-    /*
      * Returns whether OS surface screenshot-skip permission is available on this device.
      */
     fun canSkipScreenshot(): Boolean

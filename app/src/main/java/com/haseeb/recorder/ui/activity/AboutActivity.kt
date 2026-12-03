@@ -80,7 +80,8 @@ class AboutActivity : AppCompatActivity() {
                 descriptionRes = R.string.AboutActivity_app_description,
                 tags = listOf(
                     getString(R.string.AboutActivity_tag_open_source),
-                    getString(R.string.AboutActivity_tag_m3)
+                    getString(R.string.AboutActivity_tag_m3),
+                    getString(R.string.AboutActivity_tag_mit)
                 ),
                 githubUrl = "https://github.com/muhammadhaseebiqbal-dev/Screen-Recorder",
                 icon = Icon.Mipmap(R.mipmap.ic_launcher)

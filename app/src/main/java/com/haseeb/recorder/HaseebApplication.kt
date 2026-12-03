@@ -2,6 +2,7 @@ package com.haseeb.recorder
 
 import android.app.Application
 import android.content.Context
+import android.provider.Settings
 import androidx.appcompat.app.AppCompatDelegate
 import com.google.android.material.color.DynamicColors
 import com.google.android.material.color.DynamicColorsOptions
@@ -44,5 +45,28 @@ class HaseebApplication : Application() {
         )
 
         PrivilegedAccessManager.init(this)
+        recoverShowTouches(config)
+    }
+
+    /*
+     * Restores Show Taps if a previous recording process died before it could undo
+     * its own off-to-on change. A manually changed setting is left untouched.
+     */
+    private fun recoverShowTouches(config: ConfigManager) {
+        if (!config.showTouchesOwnedByRecording) return
+        PrivilegedAccessManager.runAsync {
+            val enabled = try {
+                Settings.System.getInt(contentResolver, "show_touches", 0) != 0
+            } catch (_: Exception) {
+                null
+            }
+            when (enabled) {
+                false -> config.showTouchesOwnedByRecording = false
+                true -> if (PrivilegedAccessManager.setShowTouches(false)) {
+                    config.showTouchesOwnedByRecording = false
+                }
+                null -> Unit
+            }
+        }
     }
 }

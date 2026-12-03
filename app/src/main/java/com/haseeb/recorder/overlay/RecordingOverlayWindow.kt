@@ -24,4 +24,6 @@ interface RecordingOverlayWindow {
      * Reconfigures visible control options and layout metrics after user settings updates.
      */
     fun onConfigurationChanged()
+
+    fun isAttached(): Boolean
 }

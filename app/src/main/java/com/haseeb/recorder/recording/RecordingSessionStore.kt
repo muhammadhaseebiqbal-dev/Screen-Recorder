@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.media.MediaExtractor
 import android.net.Uri
 import android.os.Build
@@ -48,11 +49,73 @@ object RecordingSessionStore {
         val file = File(directory, "$fileName.partial")
         check(prefs(context).edit().putString("staging_path", file.absolutePath)
             .putString("file_name", fileName).putString("tree_uri", treeUri)
+            .putBoolean("started", false)
             .remove("output_uri").remove("copied").remove("published").commit()) { "Cannot persist recording session" }
         return file
     }
 
+    /*
+     * Marks the point where capture actually started. Anything lost before this call was a
+     * failed startup rather than an interrupted recording, so recovery can discard it quietly.
+     */
+    fun markStarted(context: Context) {
+        try {
+            val state = prefs(context)
+            if (!state.contains("staging_path")) return
+            if (!state.edit().putBoolean("started", true).commit()) {
+                Log.w(TAG, "Cannot persist recording start marker")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Cannot persist recording start marker", e)
+        }
+    }
+
     fun recoverInterruptedSession(context: Context) = finishAsync(context, interrupted = true)
+
+    /*
+     * Discards a session whose recording never actually started. This is deliberately
+     * separate from interrupted-session recovery: a startup failure is not a lost recording,
+     * so it must not create the "recording interrupted" notice or delete a valid earlier file.
+     */
+    @Synchronized
+    fun abandonStartAsync(context: Context) {
+        val app = context.applicationContext
+        if (isFinishing) return
+        if (!hasSession(context)) {
+            // No private file exists, but the waiting permission activity still needs a signal.
+            app.sendBroadcast(Intent(ScreenRecordService.ACTION_STATE_CHANGED).setPackage(app.packageName))
+            return
+        }
+        isFinishing = true
+        worker.execute {
+            try {
+                discardSession(app)
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to discard an unstarted recording session", e)
+            } finally {
+                isFinishing = false
+                app.sendBroadcast(Intent(ScreenRecordService.ACTION_STATE_CHANGED).setPackage(app.packageName))
+            }
+        }
+    }
+
+    private fun discardSession(context: Context) {
+        val state = prefs(context)
+        state.getString("staging_path", null)?.let { path ->
+            val staging = File(path)
+            if (staging.exists() && !staging.delete()) throw IOException("Cannot remove unstarted video")
+        }
+        state.getString("output_uri", null)?.let { uriString ->
+            val uri = Uri.parse(uriString)
+            if (state.getString("tree_uri", null) == null) {
+                context.contentResolver.delete(uri, null, null)
+            } else {
+                val doc = DocumentFile.fromSingleUri(context, uri)
+                if (doc != null && doc.exists() && !doc.delete()) throw IOException("Cannot remove pending document")
+            }
+        }
+        check(clearSessionKeys(state)) { "Cannot clear unstarted recording session" }
+    }
 
     @Synchronized
     fun finishAsync(context: Context, interrupted: Boolean = false, lowMemory: Boolean = false) {
@@ -77,6 +140,14 @@ object RecordingSessionStore {
         if (!state.contains("staging_path")) return recoverLegacySession(context)
         val staging = File(checkNotNull(state.getString("staging_path", null)))
         val name = checkNotNull(state.getString("file_name", null))
+        // A session that never reached capture is a failed startup, not a lost recording.
+        // Sessions written by older app versions have no marker, so their content still counts.
+        val hasContent = try { staging.isFile && staging.length() > 0L } catch (_: Exception) { false }
+        val wasStarted = if (state.contains("started")) {
+            state.getBoolean("started", false)
+        } else {
+            hasContent
+        }
         return InterruptedRecordingRecovery(
             isPlayable = {
                 if (state.getBoolean("published", false)) true else {
@@ -91,12 +162,14 @@ object RecordingSessionStore {
                 }
             },
             rememberNotice = { result ->
-                rememberNotice(context, when (result) {
+                val message = when (result) {
                     InterruptedRecordingRecovery.Result.SAVED ->
                         if (lowMemory) R.string.RecordingSessionStore_memory_saved else R.string.RecordingSessionStore_recovered
-                    InterruptedRecordingRecovery.Result.REMOVED -> R.string.RecordingSessionStore_removed
+                    InterruptedRecordingRecovery.Result.REMOVED ->
+                        if (wasStarted) R.string.RecordingSessionStore_removed else null
                     InterruptedRecordingRecovery.Result.RETRY -> R.string.RecordingSessionStore_retry
-                })
+                }
+                if (message != null) rememberNotice(context, message)
             },
             discard = {
                 state.getString("output_uri", null)?.let { uriString ->
@@ -113,11 +186,14 @@ object RecordingSessionStore {
             clear = {
                 // The published checkpoint makes cleanup safe to retry even after the source is gone.
                 check(!staging.exists() || staging.delete()) { "Cannot remove saved private copy" }
-                check(state.edit().remove("staging_path").remove("file_name").remove("tree_uri")
-                    .remove("output_uri").remove("copied").remove("published").commit()) { "Cannot clear recording session" }
+                check(clearSessionKeys(state)) { "Cannot clear recording session" }
             }
         ).recover(reportSuccess)
     }
+
+    private fun clearSessionKeys(state: SharedPreferences): Boolean =
+        state.edit().remove("staging_path").remove("file_name").remove("tree_uri")
+            .remove("output_uri").remove("copied").remove("published").remove("started").commit()
 
     private fun isPlayable(file: File): Boolean {
         if (!file.isFile || file.length() == 0L) return false
