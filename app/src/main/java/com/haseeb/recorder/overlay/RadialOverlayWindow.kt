@@ -4,6 +4,8 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.Color
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Handler
@@ -17,11 +19,14 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
-import androidx.appcompat.view.ContextThemeWrapper
+import androidx.core.content.ContextCompat
 import androidx.interpolator.view.animation.FastOutSlowInInterpolator
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.color.MaterialColors
 import com.haseeb.recorder.R
+import com.haseeb.recorder.data.ConfigManager
 import com.haseeb.recorder.databinding.OverlayRecordingRadialBinding
+import com.haseeb.recorder.util.OverlayTheme
 import kotlin.math.abs
 
 /*
@@ -33,6 +38,7 @@ class RadialOverlayWindow(
     private val controller: RecordingOverlayController
 ) : RecordingOverlayWindow {
 
+    private val configManager = ConfigManager(context)
     private var binding: OverlayRecordingRadialBinding? = null
     private var rootView: View? = null
     private lateinit var params: WindowManager.LayoutParams
@@ -60,6 +66,8 @@ class RadialOverlayWindow(
     private val dockInactivityHandler = Handler(Looper.getMainLooper())
     private val dockInactivityRunnable = Runnable { performInactivityDocking() }
 
+    private val dismissTarget = OverlayDismissTarget(context, windowManager)
+
     /*
      * Inflates radial bubble views, sets up layout parameters, and attaches to WindowManager.
      */
@@ -69,12 +77,7 @@ class RadialOverlayWindow(
         bubbleSizePx = (48 * density).toInt()
         expandedWindowSizePx = (200 * density).toInt()
 
-        val baseThemed = ContextThemeWrapper(context, R.style.Theme_ScreenRecorder)
-        val themedContext = if (com.google.android.material.color.DynamicColors.isDynamicColorAvailable()) {
-            com.google.android.material.color.DynamicColors.wrapContextIfAvailable(baseThemed)
-        } else {
-            baseThemed
-        }
+        val themedContext = OverlayTheme.wrap(context, configManager)
         val inflater = LayoutInflater.from(themedContext)
         val b = OverlayRecordingRadialBinding.inflate(inflater)
         binding = b
@@ -94,10 +97,10 @@ class RadialOverlayWindow(
             windowManager.addView(rootView, params)
         } catch (_: Exception) {}
 
+        applyCaptureVisibility()
         synchronizeTimer()
         synchronizeDotAnimation()
         updateControlsState()
-        applyCaptureVisibility()
         startDockInactivityTimer()
     }
 
@@ -110,6 +113,8 @@ class RadialOverlayWindow(
         redDotAnimator?.cancel()
         windowXAnimator?.cancel()
         alphaAnimator?.cancel()
+
+        dismissTarget.hide()
 
         rootView?.let {
             try {
@@ -124,23 +129,25 @@ class RadialOverlayWindow(
      * Updates recording status timer, red dot pulse, and action button states.
      */
     override fun onRecordingStateChanged() {
+        applyCaptureVisibility()
         updateControlsState()
         synchronizeTimer()
         synchronizeDotAnimation()
-        applyCaptureVisibility()
     }
 
     /*
      * Refreshes satellite button state and active options based on updated user settings.
      */
     override fun onConfigurationChanged() {
-        updateControlsState()
         applyCaptureVisibility()
+        updateControlsState()
     }
+
+    override fun isAttached(): Boolean = rootView?.windowToken != null
 
     private fun applyCaptureVisibility() {
         val mode = OverlayCaptureExclusion.resolveMode(
-            hideEnabled = controller.isHideFloatingBallEnabled(),
+            hideEnabled = true,
             isRecording = controller.isRecording(),
             isPaused = controller.isPaused(),
             canSkipScreenshot = controller.canSkipScreenshot()
@@ -242,27 +249,35 @@ class RadialOverlayWindow(
             collapseOverlay()
             controller.onStartRecordingClicked()
         }
-        b.btnRadialDismiss.setOnClickListener {
-            collapseOverlay()
-            controller.onDismissIdleOverlayClicked()
-        }
     }
 
     /*
      * Synchronizes chronometer widget directly from controller base timestamp.
      */
     private fun synchronizeTimer() {
-        val timer = binding?.radialTimer ?: return
-        when (controller.getOverlayMode()) {
-            FloatingBarPolicy.OverlayMode.RECORDING -> {
-                timer.base = controller.getChronometerBase()
-                timer.start()
+        val b = binding ?: return
+        val timer = b.radialTimer ?: return
+        try {
+            when (controller.getOverlayMode()) {
+                FloatingBarPolicy.OverlayMode.RECORDING -> {
+                    // Make sure the timer is visible even if a previous state hid it.
+                    b.root.visibility = View.VISIBLE
+                    b.radialTimerContainer.visibility = View.VISIBLE
+                    b.radialIdleIcon.visibility = View.GONE
+                    timer.base = controller.getChronometerBase()
+                    timer.start()
+                }
+                FloatingBarPolicy.OverlayMode.PAUSED -> {
+                    b.root.visibility = View.VISIBLE
+                    b.radialTimerContainer.visibility = View.VISIBLE
+                    b.radialIdleIcon.visibility = View.GONE
+                    timer.base = controller.getChronometerBase()
+                    timer.stop()
+                }
+                else -> timer.stop()
             }
-            FloatingBarPolicy.OverlayMode.PAUSED -> {
-                timer.base = controller.getChronometerBase()
-                timer.stop()
-            }
-            else -> timer.stop()
+        } catch (t: Throwable) {
+            android.util.Log.e("RadialOverlay", "Timer update failed", t)
         }
     }
 
@@ -297,12 +312,36 @@ class RadialOverlayWindow(
     private fun updateControlsState() {
         val b = binding ?: return
         val mode = controller.getOverlayMode()
+        // The idle ball must never be visible once a countdown or recording startup begins.
+        if (mode == FloatingBarPolicy.OverlayMode.COUNTDOWN ||
+            mode == FloatingBarPolicy.OverlayMode.STARTING
+        ) {
+            autoCollapseHandler.removeCallbacks(autoCollapseRunnable)
+            isExpanded = false
+            lastOverlayMode = mode
+            b.root.visibility = View.GONE
+            return
+        }
+        b.root.visibility = View.VISIBLE
         if (lastOverlayMode != null && lastOverlayMode != mode && isExpanded) {
             collapseOverlay()
         }
         lastOverlayMode = mode
-        val isIdleOrStarting = mode == FloatingBarPolicy.OverlayMode.IDLE_READY ||
-            mode == FloatingBarPolicy.OverlayMode.STARTING
+        val isIdleOrStarting = mode == FloatingBarPolicy.OverlayMode.IDLE_READY
+
+        if (isIdleOrStarting) {
+            b.centerBubble.setCardBackgroundColor(ColorStateList.valueOf(Color.TRANSPARENT))
+            b.centerBubble.setRadius(0f)
+            b.centerBubble.setCardElevation(0f)
+            b.centerBubble.setStrokeWidth(0)
+        } else {
+            b.centerBubble.setCardBackgroundColor(
+                ColorStateList.valueOf(resolveSurfaceContainerHighColor(b.centerBubble))
+            )
+            b.centerBubble.setRadius(24f)
+            b.centerBubble.setCardElevation(0f)
+            b.centerBubble.setStrokeWidth(0)
+        }
 
         b.radialIdleIcon.visibility = if (isIdleOrStarting) View.VISIBLE else View.GONE
         b.radialIdleIcon.alpha = if (mode == FloatingBarPolicy.OverlayMode.STARTING) 0.5f else 1.0f
@@ -351,16 +390,33 @@ class RadialOverlayWindow(
     }
 
     /*
+     * Resolves the Material surface colour safely. Passing a theme attribute id
+     * to Context.getColor() throws because an attribute is not a colour resource.
+     */
+    private fun resolveSurfaceContainerHighColor(view: View): Int {
+        return try {
+            MaterialColors.getColor(view, R.attr.colorSurfaceContainerHigh)
+        } catch (_: Throwable) {
+            try {
+                ContextCompat.getColor(context, R.color.colorSurfaceContainerHigh)
+            } catch (_: Throwable) {
+                Color.DKGRAY
+            }
+        }
+    }
+
+    /*
      * Returns the ordered list of enabled radial satellite buttons based on controller.
      */
     private fun allSatelliteButtons(b: OverlayRecordingRadialBinding): List<MaterialButton> = listOf(
         b.btnRadialPause, b.btnRadialMute, b.btnRadialCamera, b.btnRadialDraw, b.btnRadialStop,
-        b.btnRadialStart, b.btnRadialDismiss
+        b.btnRadialStart
     )
 
     private fun getActiveButtons(b: OverlayRecordingRadialBinding): List<MaterialButton> {
         return when (controller.getOverlayMode()) {
-            FloatingBarPolicy.OverlayMode.IDLE_READY -> listOf(b.btnRadialStart, b.btnRadialDismiss)
+            FloatingBarPolicy.OverlayMode.IDLE_READY -> listOf(b.btnRadialStart)
+            FloatingBarPolicy.OverlayMode.COUNTDOWN,
             FloatingBarPolicy.OverlayMode.STARTING -> emptyList()
             FloatingBarPolicy.OverlayMode.RECORDING,
             FloatingBarPolicy.OverlayMode.PAUSED -> {
@@ -421,6 +477,8 @@ class RadialOverlayWindow(
                         dragOriginRawY = event.rawY
                     }
                     if (isDragging) {
+                        if (controller.getOverlayMode() == FloatingBarPolicy.OverlayMode.IDLE_READY) dismissTarget.show()
+                        dismissTarget.setHighlighted(dismissTarget.contains(event.rawX, event.rawY))
                         val currentWidth = if (params.width > 0) params.width else bubbleSizePx
                         val currentHeight = if (params.height > 0) params.height else bubbleSizePx
                         val dx = kotlin.math.round(event.rawX - dragOriginRawX).toInt()
@@ -442,15 +500,23 @@ class RadialOverlayWindow(
                             animateWindowPositionX(params.x, clampedX)
                             startAutoCollapseTimer()
                         } else {
-                            val targetX = OverlayMath.calculateReleaseSnapX(
-                                currentX = params.x,
-                                viewWidth = bubbleSizePx,
-                                screenWidth = screenWidth,
-                                edgeMarginPx = edgeMarginPx(),
-                                edgeMagnetPx = edgeMagnetPx()
-                            )
-                            animateWindowPositionX(params.x, targetX) {
-                                startDockInactivityTimer()
+                            val overDismiss = event.actionMasked == MotionEvent.ACTION_UP &&
+                                controller.getOverlayMode() == FloatingBarPolicy.OverlayMode.IDLE_READY &&
+                                dismissTarget.contains(event.rawX, event.rawY)
+                            if (overDismiss) {
+                                controller.onDismissIdleOverlayClicked()
+                            } else {
+                                wakeUpOverlay()
+                                val targetX = OverlayMath.calculateReleaseSnapX(
+                                    currentX = params.x,
+                                    viewWidth = bubbleSizePx,
+                                    screenWidth = screenWidth,
+                                    edgeMarginPx = edgeMarginPx(),
+                                    edgeMagnetPx = edgeMagnetPx()
+                                )
+                                animateWindowPositionX(params.x, targetX) {
+                                    startDockInactivityTimer()
+                                }
                             }
                         }
                     } else {
@@ -487,47 +553,45 @@ class RadialOverlayWindow(
         val targetCenterX = currentCenterX.coerceIn(halfExpanded + minMargin, screenWidth - halfExpanded - minMargin)
         val targetCenterY = currentCenterY.coerceIn(halfExpanded + minMargin, screenHeight - halfExpanded - minMargin)
 
+        val initialX = currentCenterX - halfExpanded
+        val initialY = currentCenterY - halfExpanded
+        val targetX = targetCenterX - halfExpanded
+        val targetY = targetCenterY - halfExpanded
+
         params.width = expandedWindowSizePx
         params.height = expandedWindowSizePx
-        params.x = targetCenterX - halfExpanded
-        params.y = targetCenterY - halfExpanded
+        params.x = initialX
+        params.y = initialY
         updateViewLayoutSafe()
 
-        val shiftX = (currentCenterX - targetCenterX).toFloat()
-        val shiftY = (currentCenterY - targetCenterY).toFloat()
+        b.centerBubble.translationX = 0f
+        b.centerBubble.translationY = 0f
+        b.satelliteContainer.translationX = 0f
+        b.satelliteContainer.translationY = 0f
 
-        b.centerBubble.translationX = shiftX
-        b.centerBubble.translationY = shiftY
-        b.satelliteContainer.translationX = shiftX
-        b.satelliteContainer.translationY = shiftY
+        animateWindowPosition(initialX, initialY, targetX, targetY, 320L)
 
+        b.centerBubble.animate().cancel()
+        b.centerBubble.scaleX = 0.94f
+        b.centerBubble.scaleY = 0.94f
+        b.centerBubble.alpha = 0.96f
         b.centerBubble.animate()
-            .translationX(0f)
-            .translationY(0f)
-            .scaleX(1.06f)
-            .scaleY(1.06f)
-            .setDuration(220)
-            .setInterpolator(DecelerateInterpolator(2f))
-            .withEndAction {
-                b.centerBubble.animate().scaleX(1f).scaleY(1f).setDuration(100).start()
-            }
-            .start()
-
-        b.satelliteContainer.animate()
-            .translationX(0f)
-            .translationY(0f)
-            .setDuration(220)
-            .setInterpolator(DecelerateInterpolator(2f))
+            .scaleX(1f)
+            .scaleY(1f)
+            .alpha(1f)
+            .setDuration(320)
+            .setInterpolator(FastOutSlowInInterpolator())
             .start()
 
         val total = activeButtons.size
         for ((index, button) in activeButtons.withIndex()) {
             val offset = OverlayMath.calculateSatelliteOffset(index, total, radiusPx)
             button.visibility = View.VISIBLE
-            button.translationX = 0f
-            button.translationY = 0f
-            button.scaleX = 0f
-            button.scaleY = 0f
+            button.animate().cancel()
+            button.translationX = offset.x * 0.35f
+            button.translationY = offset.y * 0.35f
+            button.scaleX = 0.6f
+            button.scaleY = 0.6f
             button.alpha = 0f
 
             button.animate()
@@ -536,9 +600,9 @@ class RadialOverlayWindow(
                 .scaleX(1f)
                 .scaleY(1f)
                 .alpha(1f)
-                .setDuration(240)
-                .setStartDelay(index * 16L)
-                .setInterpolator(OvershootInterpolator(1.2f))
+                .setDuration(300)
+                .setStartDelay(index * 24L)
+                .setInterpolator(FastOutSlowInInterpolator())
                 .withEndAction {
                     if (index == total - 1) {
                         isAnimating = false
@@ -563,18 +627,25 @@ class RadialOverlayWindow(
         val activeButtons = allSatelliteButtons(b).filter { it.visibility == View.VISIBLE }
         var finishedCount = 0
 
-        for (button in activeButtons) {
+        for ((index, button) in activeButtons.withIndex()) {
+            button.animate().cancel()
             button.animate()
-                .translationX(0f)
-                .translationY(0f)
-                .scaleX(0f)
-                .scaleY(0f)
+                .translationX(button.translationX * 0.35f)
+                .translationY(button.translationY * 0.35f)
+                .scaleX(0.6f)
+                .scaleY(0.6f)
                 .alpha(0f)
-                .setDuration(160)
-                .setInterpolator(DecelerateInterpolator(2f))
+                .setDuration(220)
+                .setStartDelay((activeButtons.size - 1 - index) * 16L)
+                .setInterpolator(FastOutSlowInInterpolator())
                 .withEndAction {
                     finishedCount++
                     button.visibility = View.GONE
+                    button.translationX = 0f
+                    button.translationY = 0f
+                    button.scaleX = 1f
+                    button.scaleY = 1f
+                    button.alpha = 1f
                     if (finishedCount >= activeButtons.size) {
                         finishRadialCollapse()
                     }
@@ -676,16 +747,32 @@ class RadialOverlayWindow(
      * Animates window horizontal position smoothly during edge snapping.
      */
     private fun animateWindowPositionX(startX: Int, endX: Int, onEnd: (() -> Unit)? = null) {
-        if (startX == endX) {
+        animateWindowPosition(startX, params.y, endX, params.y, 260L, onEnd)
+    }
+
+    /*
+     * Animates window position smoothly to avoid abrupt jumps during expand/collapse transitions.
+     */
+    private fun animateWindowPosition(
+        startX: Int,
+        startY: Int,
+        endX: Int,
+        endY: Int,
+        durationMs: Long = 260,
+        onEnd: (() -> Unit)? = null
+    ) {
+        if (startX == endX && startY == endY) {
             onEnd?.invoke()
             return
         }
         windowXAnimator?.cancel()
-        windowXAnimator = ValueAnimator.ofInt(startX, endX).apply {
-            duration = 260
+        windowXAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = durationMs
             interpolator = FastOutSlowInInterpolator()
             addUpdateListener { animation ->
-                params.x = animation.animatedValue as Int
+                val f = animation.animatedValue as Float
+                params.x = (startX + (endX - startX) * f).toInt()
+                params.y = (startY + (endY - startY) * f).toInt()
                 updateViewLayoutSafe()
             }
             addListener(object : AnimatorListenerAdapter() {

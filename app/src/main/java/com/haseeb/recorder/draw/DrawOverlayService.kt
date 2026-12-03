@@ -14,12 +14,13 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
-import androidx.appcompat.view.ContextThemeWrapper
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
 import com.haseeb.recorder.R
+import com.haseeb.recorder.data.ConfigManager
 import com.haseeb.recorder.databinding.OverlayDrawToolbarBinding
 import com.haseeb.recorder.recording.RecordingStateManager
+import com.haseeb.recorder.util.OverlayTheme
 import kotlin.math.abs
 
 /*
@@ -42,6 +43,7 @@ class DrawOverlayService : Service() {
     private var canvasView: DrawCanvasView? = null
     private var toolbarBinding: OverlayDrawToolbarBinding? = null
     private lateinit var themedContext: Context
+    private lateinit var configManager: ConfigManager
 
     private lateinit var canvasParams: WindowManager.LayoutParams
     private lateinit var toolbarParams: WindowManager.LayoutParams
@@ -87,7 +89,8 @@ class DrawOverlayService : Service() {
      */
     override fun onCreate() {
         super.onCreate()
-        themedContext = ContextThemeWrapper(this, R.style.Theme_ScreenRecorder)
+        configManager = ConfigManager(this)
+        themedContext = OverlayTheme.wrap(this, configManager)
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         updateScreenBounds()
         createCanvasOverlay()

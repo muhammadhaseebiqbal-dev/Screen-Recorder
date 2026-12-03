@@ -1,12 +1,20 @@
 <resources>
     <string name="privileged_features_header">Advanced Recording Controls</string>
     <string name="privileged_backend_shizuku" translatable="false">Shizuku</string>
+    <string name="privileged_backend_dhizuku" translatable="false">Dhizuku</string>
     <string name="privileged_backend_root">Root</string>
-    <string name="privileged_backend_summary">Choose Shizuku or root access. Root requires a rooted device and approval from your root manager. The backend cannot be changed during recording.</string>
+    <string name="privileged_backend_summary">Choose Shizuku, Dhizuku, or root access. Root requires a rooted device and approval from your root manager. The backend cannot be changed during recording.</string>
     <string name="privileged_status_title">Access Status</string>
     <string name="privileged_root_requesting">Waiting for root authorization…</string>
     <string name="privileged_root_granted">Root access authorized</string>
     <string name="privileged_root_unavailable">Root unavailable or denied — tap to retry</string>
+    <string name="privileged_dhizuku_requesting">Waiting for Dhizuku authorization…</string>
+    <string name="privileged_dhizuku_granted">Dhizuku authorized</string>
+    <string name="privileged_dhizuku_limited">Dhizuku authorized — system options need Shizuku or Root</string>
+    <string name="privileged_dhizuku_waiting">Dhizuku available — tap to authorize</string>
+    <string name="privileged_dhizuku_unavailable">Dhizuku not installed or not activated</string>
+    <string name="privileged_permissions_granted_title">Permissions Ready</string>
+    <string name="privileged_permissions_granted_text">Screen recording access and all required permissions were granted.</string>
 
     <string name="app_name">Screen Recorder</string>
 
@@ -25,6 +33,7 @@
     <string name="AboutActivity_tag_open_source">Open Source</string>
     <string name="AboutActivity_tag_community">Community</string>
     <string name="AboutActivity_tag_m3">M3 Expressive</string>
+    <string name="AboutActivity_tag_mit" translatable="false">MIT</string>
     <string name="AboutActivity_cat_maintainer">Maintainer</string>
     <string name="AboutActivity_cat_maintainer_sub">Project lead and creator</string>
     <string name="AboutActivity_maintainer_name">Haseeb Iqbal</string>
@@ -219,6 +228,7 @@
     <string name="SettingsBottomSheet_language_system">System Language</string>
     <string name="SettingsBottomSheet_language_btn_ok">OK</string>
     <string name="SettingsBottomSheet_language_btn_cancel">Cancel</string>
+    <string name="SettingsBottomSheet_storage_permission_failed">Could not keep access to the selected folder. Choose a folder you can grant permanent access to.</string>
 
     <string name="camera_preview_notification_title">Camera preview active</string>
     <string name="camera_preview_unavailable">Camera preview could not start. Check camera access and close other apps using the camera, then try again.</string>
@@ -226,6 +236,10 @@
     <string name="overlay_camera_desc_switch">Switch camera</string>
     <string name="overlay_camera_desc_close">Close camera preview</string>
     <string name="overlay_camera_desc_resize">Resize camera preview</string>
+
+    <string name="video_item_date_format">MMM d, yyyy</string>
+    <string name="video_item_size_mb_format">%.1f MB</string>
+    <string name="video_quality_p_format">%1$dp</string>
     
     
     <string name="CameraOverlay_desc_switch">Switch camera</string>
@@ -363,9 +377,9 @@
     <string name="LocaleHelper_language_system">System Language</string>
 
     <string name="recording_countdown_failed">Could not show the countdown. Recording was not started. Please try again.</string>
+    <string name="countdown_skip_timer">Skip Timer</string>
+    <string name="countdown_cancel">Cancel</string>
     <string name="sheet_settings_encoder_av1">AV1</string>
-    <string name="sheet_settings_hide_floating_ball_title">Hide Floating Ball While Recording</string>
-    <string name="sheet_settings_hide_floating_ball_summary">Exclude the floating controls from full-screen and single-app recordings while active; controls remain in the notification bar and reappear when paused or stopped.</string>
     <string name="RecordingSessionStore_title">Recording interrupted</string>
     <string name="RecordingSessionStore_recovered">The app closed before your recording finished saving. Your video has now been saved.</string>
     <string name="RecordingSessionStore_removed">The recording could not be finalized. The unfinished video could not be recovered and was removed.</string>

@@ -31,6 +31,9 @@ object RecordingStateManager {
     @Volatile var isPaused: Boolean = false
         private set
 
+    @Volatile var isCountingDown: Boolean = false
+        private set
+
     @Volatile var isMuted: Boolean = false
         private set
 
@@ -76,6 +79,15 @@ object RecordingStateManager {
                 } catch (_: Exception) {}
             }
         }
+    }
+
+    /*
+     * Hides idle floating controls for the whole countdown and startup window.
+     */
+    fun setCountingDown(countingDown: Boolean) {
+        if (isCountingDown == countingDown) return
+        isCountingDown = countingDown
+        notifyListeners()
     }
 
     /*
@@ -152,6 +164,7 @@ object RecordingStateManager {
         isRecording = false
         isPaused = false
         isMuted = false
+        isCountingDown = false
         recordingStartRealtime = 0L
         pauseStartRealtime = 0L
         totalPausedDurationMs = 0L

@@ -19,13 +19,16 @@ internal class AutoRotationRenderer(
     encoderSurface: Surface,
     private val canvasWidth: Int,
     private val canvasHeight: Int,
+    private val staticFrameIntervalNs: Long = VideoKeepalivePolicy.DEFAULT_STATIC_HEARTBEAT_NS,
     private val onFailure: (Exception) -> Unit
 ) : AutoCloseable {
     private val thread = HandlerThread("AutoRotationRenderer").apply { start() }
     private val handler = Handler(thread.looper)
     @Volatile private var closed = false
-    private val keepalive = VideoKeepalivePolicy()
+    private val keepalive = VideoKeepalivePolicy(staticHeartbeatIntervalNs = staticFrameIntervalNs)
     private val keepaliveTick = Runnable { runKeepaliveTick() }
+    private val minFrameIntervalNs = staticFrameIntervalNs.coerceAtLeast(1L)
+    private var lastScreenRenderWallNs = Long.MIN_VALUE
     private var display = EGL14.EGL_NO_DISPLAY
     private var context = EGL14.EGL_NO_CONTEXT
     private var window = EGL14.EGL_NO_SURFACE
@@ -169,8 +172,18 @@ internal class AutoRotationRenderer(
             val source = checkNotNull(surfaceTexture)
             source.updateTexImage()
             source.getTransformMatrix(transform)
-            val ptsNs = keepalive.onScreenFrameArrived(source.timestamp, System.nanoTime())
+            val now = System.nanoTime()
+            if (lastScreenRenderWallNs != Long.MIN_VALUE &&
+                now - lastScreenRenderWallNs < minFrameIntervalNs &&
+                !keepalive.isPaused && !keepalive.isDisplayOff
+            ) {
+                keepalive.noteScreenFrameSuppressed(now)
+                scheduleKeepalive()
+                return
+            }
+            val ptsNs = keepalive.onScreenFrameArrived(source.timestamp, now)
             if (ptsNs != null) {
+                lastScreenRenderWallNs = now
                 renderTexture(ptsNs)
             }
             scheduleKeepalive()

@@ -54,14 +54,15 @@ internal object VoipAudioDiagnostics {
         brand: String,
         forceStandardMic: Boolean = false
     ): IntArray {
-        if (!simultaneousSystemAudio ||
-            forceStandardMic ||
-            isCallAudioMode(audioMode) ||
-            isCommunicationHalSensitiveVendor(manufacturer, brand)
-        ) {
+        if (forceStandardMic || isCallAudioMode(audioMode)) {
             return intArrayOf(MediaRecorder.AudioSource.MIC)
         }
-        return intArrayOf(MediaRecorder.AudioSource.VOICE_COMMUNICATION, MediaRecorder.AudioSource.MIC)
+        // Prefer MIC for natural, full-volume recording. VOICE_COMMUNICATION remains a fallback
+        // for devices or HAL states where MIC cannot coexist cleanly with simultaneous playback.
+        if (simultaneousSystemAudio && !isCommunicationHalSensitiveVendor(manufacturer, brand)) {
+            return intArrayOf(MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+        }
+        return intArrayOf(MediaRecorder.AudioSource.MIC)
     }
 
     fun playbackUsagesForCapture(capability: VoipCapability): IntArray {

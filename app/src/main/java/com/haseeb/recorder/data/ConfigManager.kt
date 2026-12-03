@@ -24,6 +24,7 @@ class ConfigManager(private val context: Context) {
 
     companion object {
         const val KEY_MIC_ENABLED = "mic_enabled"
+        const val KEY_ALL_PERMISSIONS_GRANTED_NOTIFIED = "all_permissions_granted_notified"
         const val KEY_SYSTEM_AUDIO_ENABLED = "system_audio_enabled"
         const val KEY_VIDEO_QUALITY = "video_quality"
         const val KEY_VIDEO_FPS = "video_fps"
@@ -31,11 +32,10 @@ class ConfigManager(private val context: Context) {
         const val KEY_VIDEO_ENCODER = "video_encoder"
         const val KEY_VIDEO_ORIENTATION = "video_orientation"
         const val KEY_CUSTOM_STORAGE_URI = "custom_storage_uri"
-        const val KEY_SHOW_TOUCHES = "show_touches"
+        const val KEY_SHOW_TOUCHES_OWNED_BY_RECORDING = "show_touches_owned_by_recording"
         const val KEY_THEME_MODE = "theme_mode"
         const val KEY_DYNAMIC_COLORS = "dynamic_colors_enabled"
         const val KEY_APP_LANGUAGE = "app_language"
-        const val KEY_CAMERA_OVERLAY_ENABLED = "camera_overlay_enabled"
         const val KEY_USE_FRONT_CAMERA = "use_front_camera"
         const val KEY_COUNTDOWN_SECONDS = "countdown_seconds"
         const val KEY_RECORDING_OVERLAY_ENABLED = "recording_overlay_enabled"
@@ -46,15 +46,18 @@ class ConfigManager(private val context: Context) {
         const val KEY_OVERLAY_SHOW_MUTE = "overlay_show_mute"
         const val KEY_OVERLAY_SHOW_CAMERA = "overlay_show_camera"
         const val KEY_OVERLAY_SHOW_DRAW = "overlay_show_draw"
-        const val KEY_HIDE_FLOATING_BALL_WHILE_RECORDING = "hide_floating_ball_while_recording"
         const val KEY_PAUSE_ON_SCREEN_OFF = "pause_on_screen_off"
         const val KEY_SHIZUKU_SHOW_TOUCHES = "shizuku_show_touches"
         const val KEY_SHIZUKU_DIRECT_RECORDING = "shizuku_direct_recording"
         const val KEY_SHIZUKU_HIDE_SYSTEM_BARS = "shizuku_hide_system_bars"
         const val KEY_SHIZUKU_ENHANCED_AUDIO = "shizuku_enhanced_audio"
+        const val KEY_IMMERSIVE_POLICY_CONTROL_ORIGINAL = "immersive_policy_control_original"
         const val KEY_PRIVILEGED_BACKEND = "privileged_backend"
         const val BACKEND_SHIZUKU = "shizuku"
+        const val BACKEND_DHIZUKU = "dhizuku"
         const val BACKEND_ROOT = "root"
+        private const val LEGACY_KEY_HIDE_FLOATING_BALL_WHILE_RECORDING =
+            "hide_floating_ball_while_recording"
 
         const val DEFAULT_MIC_ENABLED = true
         const val DEFAULT_SYSTEM_AUDIO_ENABLED = true
@@ -63,11 +66,9 @@ class ConfigManager(private val context: Context) {
         const val DEFAULT_VIDEO_BITRATE = 0
         const val DEFAULT_VIDEO_ENCODER = "h264"
         const val DEFAULT_VIDEO_ORIENTATION = "auto"
-        const val DEFAULT_SHOW_TOUCHES = false
         const val DEFAULT_THEME_MODE = "system"
         const val DEFAULT_DYNAMIC_COLORS = true
         const val DEFAULT_APP_LANGUAGE = "auto"
-        const val DEFAULT_CAMERA_OVERLAY_ENABLED = false
         const val DEFAULT_USE_FRONT_CAMERA = true
         const val DEFAULT_COUNTDOWN_SECONDS = 3
         const val DEFAULT_RECORDING_OVERLAY_ENABLED = true
@@ -80,7 +81,6 @@ class ConfigManager(private val context: Context) {
         const val DEFAULT_OVERLAY_SHOW_MUTE = true
         const val DEFAULT_OVERLAY_SHOW_CAMERA = true
         const val DEFAULT_OVERLAY_SHOW_DRAW = true
-        const val DEFAULT_HIDE_FLOATING_BALL_WHILE_RECORDING = false
         const val DEFAULT_PAUSE_ON_SCREEN_OFF = false
         const val DEFAULT_SHIZUKU_SHOW_TOUCHES = true
         const val DEFAULT_SHIZUKU_DIRECT_RECORDING = true
@@ -113,11 +113,21 @@ class ConfigManager(private val context: Context) {
         get() = prefs.getBoolean(KEY_MIC_ENABLED, DEFAULT_MIC_ENABLED)
         set(value) = prefs.edit().putBoolean(KEY_MIC_ENABLED, value).apply()
 
+    var hasNotifiedAllPermissionsGranted: Boolean
+        get() = prefs.getBoolean(KEY_ALL_PERMISSIONS_GRANTED_NOTIFIED, false)
+        set(value) = prefs.edit().putBoolean(KEY_ALL_PERMISSIONS_GRANTED_NOTIFIED, value).apply()
+
     var privilegedBackend: String
-        get() = prefs.getString(KEY_PRIVILEGED_BACKEND, BACKEND_SHIZUKU)
-            .let { if (it == BACKEND_ROOT) BACKEND_ROOT else BACKEND_SHIZUKU }
-        set(value) = prefs.edit().putString(KEY_PRIVILEGED_BACKEND,
-            if (value == BACKEND_ROOT) BACKEND_ROOT else BACKEND_SHIZUKU).apply()
+        get() = when (prefs.getString(KEY_PRIVILEGED_BACKEND, BACKEND_SHIZUKU)) {
+            BACKEND_ROOT -> BACKEND_ROOT
+            BACKEND_DHIZUKU -> BACKEND_DHIZUKU
+            else -> BACKEND_SHIZUKU
+        }
+        set(value) = prefs.edit().putString(KEY_PRIVILEGED_BACKEND, when (value) {
+            BACKEND_ROOT -> BACKEND_ROOT
+            BACKEND_DHIZUKU -> BACKEND_DHIZUKU
+            else -> BACKEND_SHIZUKU
+        }).apply()
 
     var isSystemAudioEnabled: Boolean
         get() = prefs.getBoolean(KEY_SYSTEM_AUDIO_ENABLED, DEFAULT_SYSTEM_AUDIO_ENABLED)
@@ -143,9 +153,11 @@ class ConfigManager(private val context: Context) {
         get() = prefs.getString(KEY_CUSTOM_STORAGE_URI, null)
         set(value) = prefs.edit().putString(KEY_CUSTOM_STORAGE_URI, value).apply()
 
-    var showTouches: Boolean
-        get() = prefs.getBoolean(KEY_SHOW_TOUCHES, DEFAULT_SHOW_TOUCHES)
-        set(value) = prefs.edit().putBoolean(KEY_SHOW_TOUCHES, value).apply()
+    var showTouchesOwnedByRecording: Boolean
+        get() = prefs.getBoolean(KEY_SHOW_TOUCHES_OWNED_BY_RECORDING, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_SHOW_TOUCHES_OWNED_BY_RECORDING, value).commit()
+        }
 
     var themeMode: String
         get() = prefs.getString(KEY_THEME_MODE, DEFAULT_THEME_MODE) ?: DEFAULT_THEME_MODE
@@ -163,9 +175,15 @@ class ConfigManager(private val context: Context) {
         get() = prefs.getInt(KEY_VIDEO_BITRATE, DEFAULT_VIDEO_BITRATE)
         set(value) = prefs.edit().putInt(KEY_VIDEO_BITRATE, value).apply()
 
-    var isCameraOverlayEnabled: Boolean
-        get() = prefs.getBoolean(KEY_CAMERA_OVERLAY_ENABLED, DEFAULT_CAMERA_OVERLAY_ENABLED)
-        set(value) = prefs.edit().putBoolean(KEY_CAMERA_OVERLAY_ENABLED, value).apply()
+    var immersivePolicyControlOriginal: String?
+        get() = prefs.getString(KEY_IMMERSIVE_POLICY_CONTROL_ORIGINAL, null)
+        set(value) {
+            if (value == null) {
+                prefs.edit().remove(KEY_IMMERSIVE_POLICY_CONTROL_ORIGINAL).apply()
+            } else {
+                prefs.edit().putString(KEY_IMMERSIVE_POLICY_CONTROL_ORIGINAL, value).apply()
+            }
+        }
 
     var useFrontCamera: Boolean
         get() = prefs.getBoolean(KEY_USE_FRONT_CAMERA, DEFAULT_USE_FRONT_CAMERA)
@@ -207,10 +225,6 @@ class ConfigManager(private val context: Context) {
         get() = prefs.getBoolean(KEY_OVERLAY_SHOW_DRAW, DEFAULT_OVERLAY_SHOW_DRAW)
         set(value) = prefs.edit().putBoolean(KEY_OVERLAY_SHOW_DRAW, value).apply()
 
-    var isHideFloatingBallWhileRecording: Boolean
-        get() = prefs.getBoolean(KEY_HIDE_FLOATING_BALL_WHILE_RECORDING, DEFAULT_HIDE_FLOATING_BALL_WHILE_RECORDING)
-        set(value) = prefs.edit().putBoolean(KEY_HIDE_FLOATING_BALL_WHILE_RECORDING, value).apply()
-
     var isPauseOnScreenOff: Boolean
         get() = prefs.getBoolean(KEY_PAUSE_ON_SCREEN_OFF, DEFAULT_PAUSE_ON_SCREEN_OFF)
         set(value) = prefs.edit().putBoolean(KEY_PAUSE_ON_SCREEN_OFF, value).apply()
@@ -244,11 +258,9 @@ class ConfigManager(private val context: Context) {
         if (!prefs.contains(KEY_VIDEO_BITRATE)) { editor.putInt(KEY_VIDEO_BITRATE, DEFAULT_VIDEO_BITRATE); changed = true }
         if (!prefs.contains(KEY_VIDEO_ENCODER)) { editor.putString(KEY_VIDEO_ENCODER, DEFAULT_VIDEO_ENCODER); changed = true }
         if (!prefs.contains(KEY_VIDEO_ORIENTATION)) { editor.putString(KEY_VIDEO_ORIENTATION, DEFAULT_VIDEO_ORIENTATION); changed = true }
-        if (!prefs.contains(KEY_SHOW_TOUCHES)) { editor.putBoolean(KEY_SHOW_TOUCHES, DEFAULT_SHOW_TOUCHES); changed = true }
         if (!prefs.contains(KEY_THEME_MODE)) { editor.putString(KEY_THEME_MODE, DEFAULT_THEME_MODE); changed = true }
         if (!prefs.contains(KEY_DYNAMIC_COLORS)) { editor.putBoolean(KEY_DYNAMIC_COLORS, DEFAULT_DYNAMIC_COLORS); changed = true }
         if (!prefs.contains(KEY_APP_LANGUAGE)) { editor.putString(KEY_APP_LANGUAGE, DEFAULT_APP_LANGUAGE); changed = true }
-        if (!prefs.contains(KEY_CAMERA_OVERLAY_ENABLED)) { editor.putBoolean(KEY_CAMERA_OVERLAY_ENABLED, DEFAULT_CAMERA_OVERLAY_ENABLED); changed = true }
         if (!prefs.contains(KEY_USE_FRONT_CAMERA)) { editor.putBoolean(KEY_USE_FRONT_CAMERA, DEFAULT_USE_FRONT_CAMERA); changed = true }
         if (!prefs.contains(KEY_COUNTDOWN_SECONDS)) { editor.putInt(KEY_COUNTDOWN_SECONDS, DEFAULT_COUNTDOWN_SECONDS); changed = true }
         if (!prefs.contains(KEY_RECORDING_OVERLAY_ENABLED)) { editor.putBoolean(KEY_RECORDING_OVERLAY_ENABLED, DEFAULT_RECORDING_OVERLAY_ENABLED); changed = true }
@@ -259,7 +271,10 @@ class ConfigManager(private val context: Context) {
         if (!prefs.contains(KEY_OVERLAY_SHOW_MUTE)) { editor.putBoolean(KEY_OVERLAY_SHOW_MUTE, DEFAULT_OVERLAY_SHOW_MUTE); changed = true }
         if (!prefs.contains(KEY_OVERLAY_SHOW_CAMERA)) { editor.putBoolean(KEY_OVERLAY_SHOW_CAMERA, DEFAULT_OVERLAY_SHOW_CAMERA); changed = true }
         if (!prefs.contains(KEY_OVERLAY_SHOW_DRAW)) { editor.putBoolean(KEY_OVERLAY_SHOW_DRAW, DEFAULT_OVERLAY_SHOW_DRAW); changed = true }
-        if (!prefs.contains(KEY_HIDE_FLOATING_BALL_WHILE_RECORDING)) { editor.putBoolean(KEY_HIDE_FLOATING_BALL_WHILE_RECORDING, DEFAULT_HIDE_FLOATING_BALL_WHILE_RECORDING); changed = true }
+        if (prefs.contains(LEGACY_KEY_HIDE_FLOATING_BALL_WHILE_RECORDING)) {
+            editor.remove(LEGACY_KEY_HIDE_FLOATING_BALL_WHILE_RECORDING)
+            changed = true
+        }
         if (!prefs.contains(KEY_PAUSE_ON_SCREEN_OFF)) { editor.putBoolean(KEY_PAUSE_ON_SCREEN_OFF, DEFAULT_PAUSE_ON_SCREEN_OFF); changed = true }
         if (!prefs.contains(KEY_SHIZUKU_SHOW_TOUCHES)) { editor.putBoolean(KEY_SHIZUKU_SHOW_TOUCHES, DEFAULT_SHIZUKU_SHOW_TOUCHES); changed = true }
         if (!prefs.contains(KEY_SHIZUKU_DIRECT_RECORDING)) { editor.putBoolean(KEY_SHIZUKU_DIRECT_RECORDING, DEFAULT_SHIZUKU_DIRECT_RECORDING); changed = true }
@@ -389,11 +404,23 @@ class ConfigManager(private val context: Context) {
     fun getAvailableFpsOptions(shizukuGranted: Boolean = false): List<Int> {
         val maxFps = getMaxDisplayFps()
         val allOptions = listOf(120, 90, 60, 30, 24, 15)
-        return if (shizukuGranted || maxFps >= 90) {
-            val peak = if (shizukuGranted) 120 else maxFps
-            allOptions.filter { it <= peak }.distinct()
-        } else {
-            allOptions.filter { it <= 60 }.distinct()
+        return allOptions.filter { it <= maxFps }.distinct()
+    }
+
+    fun getEffectiveVideoFps(): Int {
+        val maxFps = getMaxDisplayFps().coerceAtLeast(15)
+        val selected = videoFps.coerceAtLeast(15)
+        return selected.coerceAtMost(maxFps)
+    }
+
+    fun normalizeRecordingSettings() {
+        val supportedQualities = getAvailableQualityOptions()
+        if (videoQuality !in supportedQualities) {
+            videoQuality = supportedQualities.firstOrNull() ?: QUALITY_MAX
+        }
+        val supportedFps = getAvailableFpsOptions()
+        if (supportedFps.isNotEmpty() && videoFps !in supportedFps) {
+            videoFps = supportedFps.firstOrNull { it <= DEFAULT_VIDEO_FPS } ?: supportedFps.first()
         }
     }
 

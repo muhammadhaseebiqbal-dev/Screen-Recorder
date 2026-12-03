@@ -1,13 +1,16 @@
 package com.haseeb.recorder.ui.dialog
 
+import android.content.DialogInterface
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Log
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatDelegate
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
@@ -18,6 +21,7 @@ import com.google.android.material.shape.ShapeAppearanceModel
 import com.haseeb.recorder.R
 import com.haseeb.recorder.data.ConfigManager
 import com.haseeb.recorder.databinding.SheetSettingsBinding
+import com.haseeb.recorder.dhizuku.DhizukuManager
 import com.haseeb.recorder.overlay.FloatingBarPolicy
 import com.haseeb.recorder.overlay.RecordingOverlayService
 import com.haseeb.recorder.recording.ScreenRecordService
@@ -44,10 +48,11 @@ class SettingsBottomSheet : BottomSheetDialogFragment(), RecordingStateManager.S
         ActivityResultContracts.StartActivityForResult()
     ) {
         val ctx = context ?: return@registerForActivityResult
+        val b = _binding ?: return@registerForActivityResult
         if (Settings.canDrawOverlays(ctx)) {
             configManager.isAlwaysShowFloatingBarEnabled = true
             isProgrammaticAlwaysBarUpdate = true
-            binding.switchAlwaysShowFloatingBar.isChecked = true
+            b.switchAlwaysShowFloatingBar.isChecked = true
             isProgrammaticAlwaysBarUpdate = false
             updateOverlaySubOptionsUI(isAnyOverlayModeEnabled())
             notifyOverlayConfigChanged()
@@ -69,14 +74,28 @@ class SettingsBottomSheet : BottomSheetDialogFragment(), RecordingStateManager.S
         ActivityResultContracts.OpenDocumentTree()
     ) { uri: Uri? ->
         uri?.let { treeUri ->
+            if (_binding == null) return@registerForActivityResult
+            val ctx = context ?: return@registerForActivityResult
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            try {
-                requireContext().contentResolver.takePersistableUriPermission(treeUri, flags)
+            val resolver = ctx.contentResolver
+            val alreadyPersisted = resolver.persistedUriPermissions.any {
+                it.uri == treeUri && it.isReadPermission && it.isWritePermission
+            }
+            val persisted = alreadyPersisted || try {
+                resolver.takePersistableUriPermission(treeUri, flags)
+                true
+            } catch (_: Exception) {
+                false
+            }
+            if (persisted) {
                 configManager.customStorageUri = treeUri.toString()
                 updateStorageUI()
-            } catch (e: Exception) {
-                configManager.customStorageUri = treeUri.toString()
-                updateStorageUI()
+            } else {
+                Toast.makeText(
+                    ctx,
+                    R.string.SettingsBottomSheet_storage_permission_failed,
+                    Toast.LENGTH_LONG
+                ).show()
             }
         }
     }
@@ -119,19 +138,21 @@ class SettingsBottomSheet : BottomSheetDialogFragment(), RecordingStateManager.S
      * Restores all saved preferences and synchronizes the corresponding UI toggles.
      */
     private fun loadCurrentSettings() {
+        configManager.normalizeRecordingSettings()
         binding.switchMic.isChecked = configManager.isMicEnabled
+        if (!configManager.isMicEnabled && configManager.isShizukuEnhancedAudioEnabled) {
+            configManager.isShizukuEnhancedAudioEnabled = false
+        }
         binding.switchSystemAudio.isChecked = configManager.isSystemAudioEnabled
         binding.switchRecordingOverlay.isChecked = configManager.isRecordingOverlayEnabled
         isProgrammaticAlwaysBarUpdate = true
-        binding.switchAlwaysShowFloatingBar.isChecked =
-            configManager.isAlwaysShowFloatingBarEnabled && Settings.canDrawOverlays(requireContext())
+        binding.switchAlwaysShowFloatingBar.isChecked = configManager.isAlwaysShowFloatingBarEnabled
         isProgrammaticAlwaysBarUpdate = false
         binding.switchOverlayShowPause.isChecked = configManager.isOverlayShowPauseEnabled
         binding.switchOverlayShowStop.isChecked = configManager.isOverlayShowStopEnabled
         binding.switchOverlayShowMute.isChecked = configManager.isOverlayShowMuteEnabled
         binding.switchOverlayShowCamera.isChecked = configManager.isOverlayShowCameraEnabled
         binding.switchOverlayShowDraw.isChecked = configManager.isOverlayShowDrawEnabled
-        binding.switchHideFloatingBall.isChecked = configManager.isHideFloatingBallWhileRecording
         updateOverlaySubOptionsUI(isAnyOverlayModeEnabled())
 
         val overlayStyleBtnId = if (configManager.overlayStyle == ConfigManager.OVERLAY_STYLE_RADIAL) {
@@ -251,19 +272,33 @@ class SettingsBottomSheet : BottomSheetDialogFragment(), RecordingStateManager.S
     private fun updatePrivilegedUI() {
         val hasPermission = PrivilegedAccessManager.isPermissionGranted()
         val rootSelected = PrivilegedAccessManager.usesRoot
+        val dhizukuSelected = PrivilegedAccessManager.usesDhizuku
         val requesting = PrivilegedAccessManager.isRequestingPermission
         val canSwitch = !ScreenRecordService.isRecording && !ScreenRecordService.isStarting && !requesting
         isProgrammaticShizukuUpdate = true
         try {
-            binding.buttonGroupPrivilegedBackend.check(if (rootSelected) R.id.btnBackendRoot else R.id.btnBackendShizuku)
+            binding.buttonGroupPrivilegedBackend.check(
+                when {
+                    rootSelected -> R.id.btnBackendRoot
+                    dhizukuSelected -> R.id.btnBackendDhizuku
+                    else -> R.id.btnBackendShizuku
+                }
+            )
             binding.btnBackendRoot.isEnabled = canSwitch
+            binding.btnBackendDhizuku.isEnabled = canSwitch
             binding.btnBackendShizuku.isEnabled = canSwitch
             binding.switchShizukuShowTouches.isChecked = configManager.isShizukuShowTouchesEnabled
             binding.switchShizukuDirectRecording.isChecked = configManager.isShizukuDirectRecordingEnabled
             binding.switchShizukuHideSystemBars.isChecked = configManager.isShizukuHideSystemBarsEnabled
             binding.switchShizukuEnhancedAudio.isChecked = configManager.isShizukuEnhancedAudioEnabled
             val status = when {
+                requesting && dhizukuSelected -> R.string.privileged_dhizuku_requesting
                 requesting -> R.string.privileged_root_requesting
+                dhizukuSelected && hasPermission && !dhizukuSupportsAllControls() ->
+                    R.string.privileged_dhizuku_limited
+                dhizukuSelected && hasPermission -> R.string.privileged_dhizuku_granted
+                dhizukuSelected && DhizukuManager.isAvailable() -> R.string.privileged_dhizuku_waiting
+                dhizukuSelected -> R.string.privileged_dhizuku_unavailable
                 rootSelected && hasPermission -> R.string.privileged_root_granted
                 rootSelected -> R.string.privileged_root_unavailable
                 hasPermission -> R.string.SettingsBottomSheet_shizuku_status_granted
@@ -271,15 +306,29 @@ class SettingsBottomSheet : BottomSheetDialogFragment(), RecordingStateManager.S
                 else -> R.string.SettingsBottomSheet_shizuku_status_unavailable
             }
             binding.tvShizukuStatus.setText(status)
-            val controls = listOf(binding.cardShizukuShowTouches, binding.cardShizukuDirectRecording,
-                binding.cardShizukuHideSystemBars, binding.cardShizukuEnhancedAudio)
-            val switches = listOf(binding.switchShizukuShowTouches, binding.switchShizukuDirectRecording,
-                binding.switchShizukuHideSystemBars, binding.switchShizukuEnhancedAudio)
-            controls.forEach { it.isEnabled = hasPermission; it.alpha = if (hasPermission) 1f else 0.5f }
-            switches.forEach { it.isEnabled = hasPermission }
+            val secureOk = hasPermission && PrivilegedAccessManager.canControlSystemSettings()
+            val audioOk = configManager.isMicEnabled && hasPermission && PrivilegedAccessManager.canControlEnhancedAudio()
+            val mediaOk = hasPermission && PrivilegedAccessManager.canControlProjectMedia()
+            setControlEnabled(binding.cardShizukuShowTouches, binding.switchShizukuShowTouches, secureOk)
+            setControlEnabled(binding.cardShizukuHideSystemBars, binding.switchShizukuHideSystemBars, secureOk)
+            setControlEnabled(binding.cardShizukuEnhancedAudio, binding.switchShizukuEnhancedAudio, audioOk)
+            setControlEnabled(binding.cardShizukuDirectRecording, binding.switchShizukuDirectRecording, mediaOk)
         } finally {
             isProgrammaticShizukuUpdate = false
         }
+    }
+
+    private fun dhizukuSupportsAllControls(): Boolean {
+        if (!PrivilegedAccessManager.usesDhizuku) return true
+        return PrivilegedAccessManager.canControlSystemSettings() &&
+            PrivilegedAccessManager.canControlEnhancedAudio() &&
+            PrivilegedAccessManager.canControlProjectMedia()
+    }
+
+    private fun setControlEnabled(card: View, toggle: View, enabled: Boolean) {
+        card.isEnabled = enabled
+        card.alpha = if (enabled) 1f else 0.5f
+        toggle.isEnabled = enabled
     }
 
     /*
@@ -315,7 +364,11 @@ class SettingsBottomSheet : BottomSheetDialogFragment(), RecordingStateManager.S
                     updatePrivilegedUI()
                     return@addOnButtonCheckedListener
                 }
-                val backend = if (checkedId == R.id.btnBackendRoot) ConfigManager.BACKEND_ROOT else ConfigManager.BACKEND_SHIZUKU
+                val backend = when (checkedId) {
+                    R.id.btnBackendRoot -> ConfigManager.BACKEND_ROOT
+                    R.id.btnBackendDhizuku -> ConfigManager.BACKEND_DHIZUKU
+                    else -> ConfigManager.BACKEND_SHIZUKU
+                }
                 PrivilegedAccessManager.selectBackend(backend)
                 updatePrivilegedUI()
             }
@@ -323,6 +376,13 @@ class SettingsBottomSheet : BottomSheetDialogFragment(), RecordingStateManager.S
         binding.cardMic.setOnClickListener { binding.switchMic.toggle() }
         binding.switchMic.setOnCheckedChangeListener { _, isChecked ->
             configManager.isMicEnabled = isChecked
+            if (!isChecked) {
+                configManager.isShizukuEnhancedAudioEnabled = false
+                isProgrammaticShizukuUpdate = true
+                binding.switchShizukuEnhancedAudio.isChecked = false
+                isProgrammaticShizukuUpdate = false
+            }
+            syncAudioEnhancementUi()
         }
 
         binding.cardSystemAudio.setOnClickListener { binding.switchSystemAudio.toggle() }
@@ -400,22 +460,9 @@ class SettingsBottomSheet : BottomSheetDialogFragment(), RecordingStateManager.S
             notifyOverlayConfigChanged()
         }
 
-        binding.cardHideFloatingBall.setOnClickListener {
-            if (isAnyOverlayModeEnabled()) binding.switchHideFloatingBall.toggle()
-        }
-        binding.switchHideFloatingBall.setOnCheckedChangeListener { _, isChecked ->
-            configManager.isHideFloatingBallWhileRecording = isChecked
-            notifyOverlayConfigChanged()
-        }
-
         binding.buttonGroupOverlayStyle.addOnButtonCheckedListener { _: MaterialButtonToggleGroup, checkedId: Int, isChecked: Boolean ->
             if (isChecked) {
                 if (checkedId == R.id.btnStyleRadial) {
-                    val count = getEnabledOverlaySubOptionsCount()
-                    if (count < 3) {
-                        binding.buttonGroupOverlayStyle.check(R.id.btnStyleHorizontal)
-                        return@addOnButtonCheckedListener
-                    }
                     configManager.overlayStyle = ConfigManager.OVERLAY_STYLE_RADIAL
                 } else {
                     configManager.overlayStyle = ConfigManager.OVERLAY_STYLE_HORIZONTAL
@@ -518,7 +565,12 @@ class SettingsBottomSheet : BottomSheetDialogFragment(), RecordingStateManager.S
         binding.switchDynamicColors.setOnCheckedChangeListener { _, isChecked ->
             if (configManager.isDynamicColorsEnabled != isChecked) {
                 configManager.isDynamicColorsEnabled = isChecked
-                requireActivity().recreate()
+                notifyOverlayConfigChanged()
+                try {
+                    requireActivity().recreate()
+                } catch (t: Throwable) {
+                    Log.w("SettingsBottomSheet", "Cannot recreate activity for dynamic colors", t)
+                }
             }
         }
 
@@ -531,6 +583,7 @@ class SettingsBottomSheet : BottomSheetDialogFragment(), RecordingStateManager.S
                 }
                 configManager.themeMode = newMode
                 AppCompatDelegate.setDefaultNightMode(configManager.getThemeModeValue())
+                notifyOverlayConfigChanged()
             }
         }
 
@@ -559,7 +612,9 @@ class SettingsBottomSheet : BottomSheetDialogFragment(), RecordingStateManager.S
             if (isProgrammaticShizukuUpdate) return@setOnCheckedChangeListener
             configManager.isShizukuShowTouchesEnabled = isChecked
             if (ScreenRecordService.isRecording && PrivilegedAccessManager.isPermissionGranted()) {
-                PrivilegedAccessManager.runAsync { PrivilegedAccessManager.setShowTouches(isChecked) }
+                PrivilegedAccessManager.runAsync {
+                    ScreenRecordService.onShowTouchesOptionChanged(isChecked)
+                }
             }
         }
 
@@ -629,8 +684,7 @@ class SettingsBottomSheet : BottomSheetDialogFragment(), RecordingStateManager.S
      * Filters and displays available FPS buttons dynamically based on Shizuku privileges and display refresh rate.
      */
     private fun setupDynamicFps() {
-        val isShizuku = PrivilegedAccessManager.isPermissionGranted()
-        val options = configManager.getAvailableFpsOptions(isShizuku)
+        val options = configManager.getAvailableFpsOptions()
 
         binding.btnFps120.visibility = if (options.contains(120)) View.VISIBLE else View.GONE
         binding.btnFps90.visibility = if (options.contains(90)) View.VISIBLE else View.GONE
@@ -649,8 +703,7 @@ class SettingsBottomSheet : BottomSheetDialogFragment(), RecordingStateManager.S
      * Automatically selects recommended default FPS and Bitrate based on the selected resolution.
      */
     private fun applyQualityPreset(quality: String) {
-        val isShizuku = PrivilegedAccessManager.isPermissionGranted()
-        val options = configManager.getAvailableFpsOptions(isShizuku)
+        val options = configManager.getAvailableFpsOptions()
         val targetFpsButton = when (quality) {
             ConfigManager.QUALITY_MAX, ConfigManager.QUALITY_4K, ConfigManager.QUALITY_2K, ConfigManager.QUALITY_1080P -> {
                 if (options.contains(120)) R.id.btnFps120 else if (options.contains(90)) R.id.btnFps90 else R.id.btnFps60
@@ -695,6 +748,13 @@ class SettingsBottomSheet : BottomSheetDialogFragment(), RecordingStateManager.S
     /*
      * Updates the summary text for the Pause on Screen Off setting according to current enabled state.
      */
+    private fun syncAudioEnhancementUi() {
+        if (!configManager.isMicEnabled && configManager.isShizukuEnhancedAudioEnabled) {
+            configManager.isShizukuEnhancedAudioEnabled = false
+        }
+        updatePrivilegedUI()
+    }
+
     private fun updatePauseOnScreenOffUI(isEnabled: Boolean) {
         val summaryRes = if (isEnabled) {
             R.string.SettingsBottomSheet_pause_on_screen_off_summary_enabled
@@ -704,42 +764,14 @@ class SettingsBottomSheet : BottomSheetDialogFragment(), RecordingStateManager.S
         binding.tvPauseOnScreenOffSummary.setText(summaryRes)
     }
 
-    /*
-     * Calculates the total number of currently active floating overlay button switches.
-     */
-    private fun getEnabledOverlaySubOptionsCount(): Int {
-        var count = 0
-        if (binding.switchOverlayShowPause.isChecked) count++
-        if (binding.switchOverlayShowStop.isChecked) count++
-        if (binding.switchOverlayShowMute.isChecked) count++
-        if (binding.switchOverlayShowCamera.isChecked) count++
-        if (binding.switchOverlayShowDraw.isChecked) count++
-        return count
-    }
-
-    /*
-     * Validates if radial style has sufficient buttons enabled and manages fallback.
-     */
     private fun isAnyOverlayModeEnabled(): Boolean =
         configManager.isRecordingOverlayEnabled || configManager.isAlwaysShowFloatingBarEnabled
 
     private fun validateRadialStyleAvailability() {
-        val count = getEnabledOverlaySubOptionsCount()
-        val isRadialAllowed = count >= 3
         val isOverlayOn = isAnyOverlayModeEnabled()
-
-        binding.btnStyleRadial.isEnabled = isRadialAllowed && isOverlayOn
-        binding.btnStyleRadial.alpha = if (isRadialAllowed && isOverlayOn) 1.0f else 0.4f
-
-        if (!isRadialAllowed) {
-            binding.tvOverlayStyleSummary.setText(R.string.SettingsBottomSheet_overlay_radial_min_hint)
-            if (configManager.overlayStyle == ConfigManager.OVERLAY_STYLE_RADIAL) {
-                configManager.overlayStyle = ConfigManager.OVERLAY_STYLE_HORIZONTAL
-                binding.buttonGroupOverlayStyle.check(R.id.btnStyleHorizontal)
-            }
-        } else {
-            binding.tvOverlayStyleSummary.setText(R.string.SettingsBottomSheet_overlay_style_summary)
-        }
+        binding.btnStyleRadial.isEnabled = isOverlayOn
+        binding.btnStyleRadial.alpha = if (isOverlayOn) 1.0f else 0.4f
+        binding.tvOverlayStyleSummary.setText(R.string.SettingsBottomSheet_overlay_style_summary)
     }
 
     /*
@@ -774,10 +806,6 @@ class SettingsBottomSheet : BottomSheetDialogFragment(), RecordingStateManager.S
         binding.cardOverlayShowDraw.alpha = alphaVal
         binding.switchOverlayShowDraw.isEnabled = isEnabled
 
-        binding.cardHideFloatingBall.isEnabled = isEnabled
-        binding.cardHideFloatingBall.alpha = alphaVal
-        binding.switchHideFloatingBall.isEnabled = isEnabled
-
         validateRadialStyleAvailability()
     }
 
@@ -794,11 +822,23 @@ class SettingsBottomSheet : BottomSheetDialogFragment(), RecordingStateManager.S
             hasOverlayPermission = Settings.canDrawOverlays(ctx)
         )
         if (shouldRun) {
-            ctx.startService(Intent(ctx, RecordingOverlayService::class.java))
+            try {
+                ctx.startService(Intent(ctx, RecordingOverlayService::class.java))
+            } catch (t: Throwable) {
+                Log.w("SettingsBottomSheet", "Cannot start overlay service", t)
+            }
         } else {
-            ctx.stopService(Intent(ctx, RecordingOverlayService::class.java))
+            try {
+                ctx.stopService(Intent(ctx, RecordingOverlayService::class.java))
+            } catch (t: Throwable) {
+                Log.w("SettingsBottomSheet", "Cannot stop overlay service", t)
+            }
         }
-        ctx.sendBroadcast(Intent(RecordingOverlayService.ACTION_OVERLAY_CONFIG_CHANGED))
+        try {
+            ctx.sendBroadcast(Intent(RecordingOverlayService.ACTION_OVERLAY_CONFIG_CHANGED))
+        } catch (t: Throwable) {
+            Log.w("SettingsBottomSheet", "Cannot broadcast overlay config", t)
+        }
     }
 
     /*
@@ -847,6 +887,30 @@ class SettingsBottomSheet : BottomSheetDialogFragment(), RecordingStateManager.S
             }
             .setNegativeButton(R.string.SettingsBottomSheet_language_btn_cancel, null)
             .show()
+    }
+
+    override fun onDismiss(dialog: DialogInterface) {
+        applyPrivilegedFallbackIfNeeded()
+        super.onDismiss(dialog)
+    }
+
+    /*
+     * If Root was selected but unavailable, fall back to an active alternative on settings exit.
+     */
+    private fun applyPrivilegedFallbackIfNeeded() {
+        if (!::configManager.isInitialized) return
+        if (ScreenRecordService.isRecording || ScreenRecordService.isStarting) return
+        if (configManager.privilegedBackend != ConfigManager.BACKEND_ROOT) return
+        if (PrivilegedAccessManager.isPermissionGranted()) return
+
+        val fallback = when {
+            ShizukuManager.isShizukuRunning() || ShizukuManager.isPermissionGranted() -> ConfigManager.BACKEND_SHIZUKU
+            DhizukuManager.isAvailable() || DhizukuManager.isPermissionGranted() -> ConfigManager.BACKEND_DHIZUKU
+            else -> null
+        } ?: return
+
+        configManager.privilegedBackend = fallback
+        PrivilegedAccessManager.selectBackend(fallback)
     }
 
     /*

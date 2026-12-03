@@ -115,20 +115,6 @@
             app:iconTint="?attr/colorOnError"
             android:contentDescription="@string/overlay_floating_desc_start"/>
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnRadialDismiss"
-            style="@style/MaterialButtonIconTonal"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:layout_gravity="center"
-            android:minWidth="44dp"
-            android:minHeight="44dp"
-            android:visibility="gone"
-            app:iconGravity="textStart"
-            app:iconPadding="0dp"
-            app:iconSize="18dp"
-            app:icon="@drawable/ic_close"
-            android:contentDescription="@string/overlay_floating_desc_close"/>
     </FrameLayout>
 
     <com.google.android.material.card.MaterialCardView

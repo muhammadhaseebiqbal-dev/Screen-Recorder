@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentSender
 import android.net.Uri
 import android.os.Build
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.view.LayoutInflater
 import android.view.ViewGroup
@@ -28,7 +29,9 @@ import java.util.Locale
 /*
  * Adapter for managing and displaying video files in the recordings list.
  */
-class VideoAdapter : ListAdapter<VideoFile, ListItemViewHolder>(VideoDiffCallback()) {
+class VideoAdapter(
+    private val onVideosChanged: () -> Unit = {}
+) : ListAdapter<VideoFile, ListItemViewHolder>(VideoDiffCallback()) {
     private companion object {
         const val REQUEST_DELETE_VIDEO = 1001
     }
@@ -69,13 +72,15 @@ class VideoAdapter : ListAdapter<VideoFile, ListItemViewHolder>(VideoDiffCallbac
     private fun bindMetadata(binding: ItemVideoBinding, video: VideoFile) {
         binding.titleText.text = video.name.removeSuffix(".mp4")
 
+        val context = binding.root.context
         val sizeMb = video.size / (1024f * 1024f)
         val duration = String.format(Locale.US, "%02d:%02d", (video.duration / 1000) / 60, (video.duration / 1000) % 60)
-        val date = SimpleDateFormat("MMM d, yyyy", Locale.US).format(Date(video.dateAdded * 1000L))
+        val date = SimpleDateFormat(context.getString(R.string.video_item_date_format), Locale.getDefault())
+            .format(Date(video.dateAdded * 1000L))
 
         binding.durationText.text = duration
         binding.tvDate.text = date
-        binding.tvSize.text = String.format(Locale.US, "%.1f MB", sizeMb)
+        binding.tvSize.text = context.getString(R.string.video_item_size_mb_format, sizeMb)
 
         if (!video.qualityFps.isNullOrEmpty()) {
             binding.cardQualityFps.visibility = android.view.View.VISIBLE
@@ -137,9 +142,13 @@ class VideoAdapter : ListAdapter<VideoFile, ListItemViewHolder>(VideoDiffCallbac
             .setPositiveButton(context.getString(R.string.VideoAdapter_btn_rename)) { _, _ ->
                 val newName = binding.editText.text.toString().trim()
                 if (newName.isNotEmpty()) {
-                    val values = ContentValues().apply { put(MediaStore.Video.Media.DISPLAY_NAME, "$newName.mp4") }
                     try {
-                        context.contentResolver.update(video.uri, values, null, null)
+                        val renamed = renameVideo(context, video, "$newName.mp4")
+                        if (renamed) {
+                            onVideosChanged()
+                        } else {
+                            Toast.makeText(context, context.getString(R.string.VideoAdapter_toast_rename_failed), Toast.LENGTH_SHORT).show()
+                        }
                     } catch (e: Exception) {
                         Toast.makeText(context, context.getString(R.string.VideoAdapter_toast_rename_failed), Toast.LENGTH_SHORT).show()
                     }
@@ -149,6 +158,28 @@ class VideoAdapter : ListAdapter<VideoFile, ListItemViewHolder>(VideoDiffCallbac
             .show()
     }
 
+
+    private fun renameVideo(context: android.content.Context, video: VideoFile, displayName: String): Boolean {
+        val uri = video.uri
+        if (DocumentsContract.isDocumentUri(context, uri)) {
+            return DocumentsContract.renameDocument(context.contentResolver, uri, displayName) != null
+        }
+        if (uri.authority == MediaStore.AUTHORITY) {
+            val values = ContentValues().apply { put(MediaStore.Video.Media.DISPLAY_NAME, displayName) }
+            return context.contentResolver.update(uri, values, null, null) > 0
+        }
+        // FileProvider or other content/file URIs: try MediaStore update first, then file rename.
+        try {
+            val values = ContentValues().apply { put(MediaStore.Video.Media.DISPLAY_NAME, displayName) }
+            if (context.contentResolver.update(uri, values, null, null) > 0) return true
+        } catch (_: Exception) {}
+        val path = uri.path ?: return false
+        val file = java.io.File(path)
+        val parent = file.parentFile ?: return false
+        val target = java.io.File(parent, displayName)
+        if (target.exists()) return false
+        return file.exists() && file.renameTo(target)
+    }
     /**
      * Starts the system sharing chooser for the video.
      * Includes grant flags for the content URI.

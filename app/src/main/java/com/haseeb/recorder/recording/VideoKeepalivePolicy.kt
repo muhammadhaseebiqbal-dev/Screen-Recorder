@@ -47,6 +47,13 @@ internal class VideoKeepalivePolicy(
         return allocatePresentationNs(rawTimestampNs)
     }
 
+    fun noteScreenFrameSuppressed(nowWallNs: Long) {
+        hasCapturedFrame = true
+        if (!isPaused && !isDisplayOff) {
+            lastRenderWallNs = nowWallNs
+        }
+    }
+
     fun nextTickAction(nowWallNs: Long): FrameCommand? {
         if (isPaused) return null
         val elapsed = if (lastRenderWallNs == Long.MIN_VALUE) Long.MAX_VALUE else nowWallNs - lastRenderWallNs

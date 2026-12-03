@@ -109,14 +109,21 @@
 - 📏 Adjustable brush size for different drawing needs
 - 👆 Touch-through mode lets you use the app underneath your annotations
 
-### Shizuku Integration
+### Privileged Access
 
-Advanced Recording Controls lets you select **Shizuku** (the default) or **Root**.
-Root requires an already-rooted device and authorization from its root manager;
-the app does not root your device. The selected backend powers the same advanced
-controls, and cannot be changed during recording. If root is unavailable or
-denied, normal screen recording remains available. Android may still require
-screen-capture confirmation depending on the OS and device.
+Advanced Recording Controls lets you select **Shizuku** (the default), **Dhizuku**,
+or **Root**, in that order. Dhizuku uses its device-owner service; root requires an
+already-rooted device and authorization from its root manager. The app does not root
+your device. The selected backend cannot be changed during recording. If a backend is
+unavailable or denied, normal screen recording remains available. Android may still
+require screen-capture confirmation depending on the OS and device.
+
+Dhizuku can grant the features its API supports and use permissions already held by
+the app. Shell-only system options may remain unavailable unless they were previously
+granted through Shizuku or Root; the settings screen shows each option's current state.
+When a privileged backend becomes available, the app automatically grants its required
+runtime, overlay, notification, and privileged permissions where that backend supports
+them, so the normal permission prompts appear only when a grant is not possible.
 
 - 👆 Automatically enable Show Taps while recording
 - 📱 Automatically enable immersive mode for cleaner recordings

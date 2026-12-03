@@ -56,6 +56,7 @@ class ScreenRecordService : Service() {
         const val ACTION_STATE_CHANGED = "com.haseeb.recorder.ACTION_STATE_CHANGED"
         const val EXTRA_STATE = "extra_state"
         const val STATE_START = "state_start"
+        const val STATE_START_FAILED = "state_start_failed"
         const val STATE_STOP = "state_stop"
         const val STATE_PAUSE = "state_pause"
         const val STATE_RESUME = "state_resume"
@@ -77,11 +78,23 @@ class ScreenRecordService : Service() {
         
         @Volatile private var lastVideoWrittenPtsUs = 0L
         @Volatile private var lastAudioWrittenPtsUs = 0L
+
+        @Volatile private var liveShowTouchesOverride: ShowTouchesOverride? = null
+
+        /*
+         * Applies a Show Taps change made from the settings sheet during an active
+         * recording, keeping the same ownership/restore rules as a session start.
+         */
+        fun onShowTouchesOptionChanged(enabled: Boolean) {
+            val override = liveShowTouchesOverride ?: return
+            if (enabled) override.enableForRecording() else override.restore()
+        }
     }
 
     @Volatile private var serviceDestroyed = false
     private var startupPending = false
-    private var sessionUsesRoot = false
+    private var startAttemptActive = false
+    private var sessionBackend = ConfigManager.BACKEND_SHIZUKU
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -101,7 +114,8 @@ class ScreenRecordService : Service() {
                 null
             }
         },
-        writeEnabled = PrivilegedAccessManager::setShowTouches
+        writeEnabled = PrivilegedAccessManager::setShowTouches,
+        onOwnershipChanged = { configManager.showTouchesOwnedByRecording = it }
     )
     private var hasChangedImmersive = false
     private var wakeLock: PowerManager.WakeLock? = null
@@ -159,29 +173,34 @@ class ScreenRecordService : Service() {
     @Volatile private var audioRecordingThread: Thread? = null
     @Volatile private var videoEncoderThread: Thread? = null
     @Volatile private var stopRequested = false
+    @Volatile private var stopping = false
     private var hasAnyAudio = false
     private var isScreenOffPaused = false
     private var isScreenStateReceiverRegistered = false
 
     private val screenStateReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            when (intent?.action) {
-                Intent.ACTION_SCREEN_OFF -> {
-                    if (configManager.isPauseOnScreenOff && isRecording && !isPaused) {
-                        isScreenOffPaused = true
-                        pauseRecording()
-                    } else if (isRecording && !isPaused) {
-                        rotationRenderer?.setDisplayOff(true)
+            try {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> {
+                        if (configManager.isPauseOnScreenOff && isRecording && !isPaused) {
+                            isScreenOffPaused = true
+                            pauseRecording()
+                        } else if (isRecording && !isPaused) {
+                            rotationRenderer?.setDisplayOff(true)
+                        }
+                    }
+                    Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                        if (configManager.isPauseOnScreenOff && isRecording && isPaused && isScreenOffPaused) {
+                            isScreenOffPaused = false
+                            resumeRecording()
+                        } else if (isRecording) {
+                            updateDisplaySleepState(forceInteractive = intent.action == Intent.ACTION_USER_PRESENT)
+                        }
                     }
                 }
-                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
-                    if (configManager.isPauseOnScreenOff && isRecording && isPaused && isScreenOffPaused) {
-                        isScreenOffPaused = false
-                        resumeRecording()
-                    } else if (isRecording) {
-                        updateDisplaySleepState(forceInteractive = intent.action == Intent.ACTION_USER_PRESENT)
-                    }
-                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "Screen state handling failed", t)
             }
         }
     }
@@ -194,9 +213,13 @@ class ScreenRecordService : Service() {
         override fun onStop() {
             Log.i(TAG, "MediaProjection stopped by system")
             mainHandler.post {
-                stopRecording()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                try {
+                    stopRecording()
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Projection stop handling failed", t)
+                }
             }
         }
     }
@@ -213,6 +236,7 @@ class ScreenRecordService : Service() {
         super.onCreate()
         createNotificationChannel()
         configManager = ConfigManager(this)
+        liveShowTouchesOverride = showTouchesOverride
 
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val metrics = DisplayMetrics()
@@ -234,18 +258,29 @@ class ScreenRecordService : Service() {
      * Intercepts service commands to control the recording lifecycle.
      */
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        try {
+            when (intent?.action) {
             ACTION_START -> {
-                val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, -1)
-                val data: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableExtra(EXTRA_DATA, Intent::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableExtra(EXTRA_DATA)
-                }
-                if (data != null) {
-                    startRecordingSession(resultCode, data)
-                } else if (!isRecording && !isStarting) {
+                try {
+                    val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, -1)
+                    val data: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(EXTRA_DATA, Intent::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra(EXTRA_DATA)
+                    }
+                    if (data != null) {
+                        startRecordingSession(resultCode, data)
+                    } else if (!isRecording && !isStarting) {
+                        RecordingStateManager.setCountingDown(false)
+                        sendStateBroadcast(STATE_START_FAILED)
+                        promoteForegroundForImmediateStop()
+                        stopSelf()
+                    }
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Recording service start failed", t)
+                    resetStartupState()
+                    RecordingSessionStore.abandonStartAsync(this)
                     promoteForegroundForImmediateStop()
                     stopSelf()
                 }
@@ -253,7 +288,37 @@ class ScreenRecordService : Service() {
             ACTION_PAUSE -> pauseRecording()
             ACTION_RESUME -> resumeRecording()
             ACTION_TOGGLE_MUTE -> {
-                isMuted = !isMuted
+                if (!isRecording) return START_NOT_STICKY
+                if (isMuted) {
+                    val hasAudioPerm = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                    if (!hasAudioPerm) {
+                        return START_NOT_STICKY
+                    }
+                    // Mic override: if Record Audio was off at start, enable it now and apply settings.
+                    if (!micCaptureWanted) {
+                        if (audioEncoder == null) {
+                            Log.w(TAG, "Cannot enable microphone mid-recording: no audio track was configured")
+                            return START_NOT_STICKY
+                        }
+                        micCaptureWanted = true
+                        configManager.isMicEnabled = true
+                        micRetryAfterMs = 0L
+                        if (configManager.isShizukuEnhancedAudioEnabled) {
+                            privilegedCaptureRequested = true
+                            if (PrivilegedAccessManager.isPermissionGranted()) {
+                                val appCtx = applicationContext
+                                PrivilegedAccessManager.runAsync(sessionBackend) {
+                                    if (PrivilegedAccessManager.canControlEnhancedAudio()) {
+                                        PrivilegedAccessManager.grantEnhancedAudioPermission(appCtx)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    isMuted = false
+                } else {
+                    isMuted = true
+                }
                 RecordingStateManager.onMuteToggled(isMuted)
                 updateNotification()
                 sendStateBroadcast("state_mute_changed")
@@ -288,6 +353,9 @@ class ScreenRecordService : Service() {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "Service command failed: ${intent?.action}", t)
         }
         return START_NOT_STICKY
     }
@@ -296,64 +364,106 @@ class ScreenRecordService : Service() {
      * Triggers the foreground notification and initializes data before recording starts.
      */
     private fun startRecordingSession(resultCode: Int, data: Intent) {
-        if (isRecording || isStarting) return
+        if (isRecording || isStarting || startAttemptActive) return
         if (RecordingSessionStore.isBusy(this)) {
             RecordingSessionStore.recoverInterruptedSession(this)
             android.widget.Toast.makeText(this, R.string.RecordingSessionStore_busy, android.widget.Toast.LENGTH_LONG).show()
+            sendStateBroadcast(STATE_START_FAILED)
             promoteForegroundForImmediateStop()
             stopSelf()
             return
         }
-        stoppedForLowMemory = false
-        isStarting = true
-        startupPending = true
-        sessionUsesRoot = PrivilegedAccessManager.usesRoot
-        RecordingStateManager.notifyListeners()
-        val wantsAudio = (configManager.isMicEnabled || configManager.isSystemAudioEnabled)
-        val hasAudioPerm = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        val canRecordAudio = wantsAudio && hasAudioPerm
+        try {
+            stoppedForLowMemory = false
+            startAttemptActive = true
+            isStarting = true
+            startupPending = true
+            sessionBackend = PrivilegedAccessManager.backend
+            RecordingStateManager.setCountingDown(false)
+            RecordingStateManager.notifyListeners()
+            val hasAudioPerm = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            val wantsMic = configManager.isMicEnabled && hasAudioPerm
+            val wantsSystemAudio = configManager.isSystemAudioEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            // Include microphone FGS type when permission is granted so the floating mic override can
+            // start capture mid-session without violating foreground-service type requirements.
+            val canRecordAudio = hasAudioPerm && (wantsMic || wantsSystemAudio || configManager.isMicEnabled)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            var fgsTypes = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-            if (canRecordAudio) fgsTypes = fgsTypes or android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            startForeground(NOTIFICATION_ID, buildRecordingNotification(), fgsTypes)
-        } else {
-            startForeground(NOTIFICATION_ID, buildRecordingNotification())
-        }
-
-        if (FloatingBarPolicy.shouldRunOverlayService(
-                isRecording = true,
-                isStarting = true,
-                isOverlayEnabledDuringRecording = configManager.isRecordingOverlayEnabled,
-                isAlwaysShowEnabled = configManager.isAlwaysShowFloatingBarEnabled,
-                hasOverlayPermission = Settings.canDrawOverlays(this)
-            )
-        ) {
-            startService(Intent(this, RecordingOverlayService::class.java))
-        }
-
-        acquireWakeLock()
-
-        totalPausedDurationUs = 0
-        lastVideoWrittenPtsUs = 0
-        lastAudioWrittenPtsUs = 0
-        
-        if (!PrivilegedAccessManager.isPermissionGranted()) {
-            isStarting = false
-            startupPending = false
-            startRecording(resultCode, data)
-            return
-        }
-        PrivilegedAccessManager.runAsync(sessionUsesRoot) {
-            if (!serviceDestroyed) applyPrivilegedFeaturesOnStart()
-            mainHandler.post {
-                startupPending = false
-                if (!serviceDestroyed) {
-                    isStarting = false
-                    startRecording(resultCode, data)
-                }
-                RecordingStateManager.notifyListeners()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                var fgsTypes = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                if (canRecordAudio) fgsTypes = fgsTypes or android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                startForeground(NOTIFICATION_ID, buildRecordingNotification(), fgsTypes)
+            } else {
+                startForeground(NOTIFICATION_ID, buildRecordingNotification())
             }
+
+            if (FloatingBarPolicy.shouldRunOverlayService(
+                    isRecording = true,
+                    isStarting = true,
+                    isOverlayEnabledDuringRecording = configManager.isRecordingOverlayEnabled,
+                    isAlwaysShowEnabled = configManager.isAlwaysShowFloatingBarEnabled,
+                    hasOverlayPermission = Settings.canDrawOverlays(this)
+                )
+            ) {
+                try {
+                    startService(Intent(this, RecordingOverlayService::class.java))
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Cannot start recording overlay", t)
+                }
+            }
+
+            acquireWakeLock()
+
+            totalPausedDurationUs = 0
+            lastVideoWrittenPtsUs = 0
+            lastAudioWrittenPtsUs = 0
+
+            if (!PrivilegedAccessManager.isPermissionGranted()) {
+                isStarting = false
+                startupPending = false
+                startRecording(resultCode, data)
+                return
+            }
+            PrivilegedAccessManager.runAsync(sessionBackend) {
+                try {
+                    if (!serviceDestroyed) applyPrivilegedFeaturesOnStart()
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Privileged setup failed; continuing without it", t)
+                }
+                mainHandler.post {
+                    startupPending = false
+                    if (!serviceDestroyed) {
+                        isStarting = false
+                        startRecording(resultCode, data)
+                    }
+                    RecordingStateManager.notifyListeners()
+                }
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "Unable to initialize recording session", t)
+            startAttemptActive = false
+            resetStartupState()
+            RecordingSessionStore.abandonStartAsync(this)
+            promoteForegroundForImmediateStop()
+            stopSelf()
+        }
+    }
+
+    private fun resetStartupState() {
+        isStarting = false
+        startupPending = false
+        RecordingStateManager.setCountingDown(false)
+        RecordingStateManager.notifyListeners()
+        sendStateBroadcast(STATE_START_FAILED)
+    }
+
+    /*
+     * Stops a recording without letting any teardown fault crash the app.
+     */
+    private fun safeStopRecording() {
+        try {
+            stopRecording()
+        } catch (t: Throwable) {
+            Log.e(TAG, "Recording stop failed", t)
         }
     }
 
@@ -369,8 +479,8 @@ class ScreenRecordService : Service() {
                 startForeground(NOTIFICATION_ID, buildRecordingNotification())
             }
             stopForeground(STOP_FOREGROUND_REMOVE)
-        } catch (e: SecurityException) {
-            Log.w(TAG, "Cannot promote service before stopping", e)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Cannot promote service before stopping", t)
         }
     }
 
@@ -408,9 +518,30 @@ class ScreenRecordService : Service() {
      */
     @SuppressLint("Range")
     private fun startRecording(resultCode: Int, data: Intent) {
-        val projectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        mediaProjection = projectionManager.getMediaProjection(resultCode, data)
-        mediaProjection?.registerCallback(projectionCallback, mainHandler)
+        if (serviceDestroyed) return
+        val projectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+            ?: run {
+                abandonFailedStart("Media projection manager is unavailable", null)
+                return
+            }
+        mediaProjection = try {
+            projectionManager.getMediaProjection(resultCode, data)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Cannot obtain media projection", t)
+            null
+        }
+        val projection = mediaProjection
+        if (projection == null) {
+            abandonFailedStart("Media projection consent was rejected or expired", null)
+            return
+        }
+        try {
+            projection.registerCallback(projectionCallback, mainHandler)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Cannot register media projection callback", t)
+            abandonFailedStart("Media projection is no longer valid", t)
+            return
+        }
 
         val physicalMaxRes = configManager.getMaxSupportedResolution()
         val targetRes = configManager.getScaledResolution()
@@ -425,6 +556,7 @@ class ScreenRecordService : Service() {
         val hasMicPerm = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         val wantMic = configManager.isMicEnabled && hasMicPerm
         val wantSysAudio = configManager.isSystemAudioEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        micCaptureWanted = wantMic
         systemAudioRequested = wantSysAudio
         hasNonZeroSystemAudio = false
         observedPlaybackSnapshots.clear()
@@ -433,18 +565,22 @@ class ScreenRecordService : Service() {
         forceStandardMic = false
         micUsesVoiceCommunication = false
         privilegedCaptureAttempted = false
-        privilegedCaptureRequested = configManager.isShizukuEnhancedAudioEnabled
-        lastEnhancedAudioCapabilities = PrivilegedAccessManager.getEnhancedAudioCapabilities(this, sessionUsesRoot)
+        // Enhanced audio is gated by the primary Record Audio setting.
+        privilegedCaptureRequested = wantMic && configManager.isShizukuEnhancedAudioEnabled
+        lastEnhancedAudioCapabilities = PrivilegedAccessManager.getEnhancedAudioCapabilities(this, sessionBackend)
         audioCaptureStartMs = SystemClock.elapsedRealtime()
         lastPlaybackPollMs = 0L
-        hasAnyAudio = wantMic || wantSysAudio
+        // Keep an audio track when mic permission is available so floating mic override can start immediately.
+        hasAnyAudio = wantMic || wantSysAudio || hasMicPerm
         stopRequested = false
         trackHealth.reset()
 
         try {
+            configManager.normalizeRecordingSettings()
             outputFilePath = RecordingSessionStore.begin(this, fileName,
                 configManager.customStorageUri?.takeIf { it.isNotEmpty() }).absolutePath
-            val targetFps = configManager.videoFps
+            val requestedFps = configManager.getEffectiveVideoFps()
+            var effectiveFps = requestedFps
             val encoderCandidates = VideoEncoderCatalog.fallbackCandidates(
                 configManager.videoEncoder,
                 Build.VERSION.SDK_INT,
@@ -455,13 +591,15 @@ class ScreenRecordService : Service() {
             for (candidate in encoderCandidates) {
                 var codec: MediaCodec? = null
                 try {
+                    val codecMaxFps = VideoEncoderCatalog.maxSupportedFps(candidate, screenWidth, screenHeight)
+                    val candidateFps = if (codecMaxFps > 0) minOf(requestedFps, codecMaxFps) else requestedFps
                     val videoFormat = MediaFormat.createVideoFormat(candidate.mimeType, screenWidth, screenHeight).apply {
                         setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                         setInteger(MediaFormat.KEY_BIT_RATE, configManager.getOptimalVideoBitrate())
-                        setInteger(MediaFormat.KEY_FRAME_RATE, targetFps)
-                        setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, targetFps.toFloat())
-                        setInteger(MediaFormat.KEY_CAPTURE_RATE, targetFps)
-                        setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, (1_000_000L / targetFps).coerceAtLeast(1000L))
+                        setInteger(MediaFormat.KEY_FRAME_RATE, candidateFps)
+                        setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, candidateFps.toFloat())
+                        setInteger(MediaFormat.KEY_CAPTURE_RATE, candidateFps)
+                        setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, (1_000_000L / candidateFps).coerceAtLeast(1000L))
                         setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                         if (candidate.supportsVbr) {
                             setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
@@ -473,6 +611,7 @@ class ScreenRecordService : Service() {
                         start()
                     }
                     startedEncoder = codec
+                    effectiveFps = candidateFps
                     break
                 } catch (e: Exception) {
                     lastCodecError = e
@@ -488,10 +627,15 @@ class ScreenRecordService : Service() {
             captureWidth = screenWidth
             captureHeight = screenHeight
             try {
-                rotationRenderer = AutoRotationRenderer(checkNotNull(inputSurface), screenWidth, screenHeight) { error ->
+                rotationRenderer = AutoRotationRenderer(
+                    checkNotNull(inputSurface),
+                    screenWidth,
+                    screenHeight,
+                    staticFrameIntervalNs = 1_000_000_000L / effectiveFps.coerceAtLeast(1)
+                ) { error ->
                     mainHandler.post {
                         Log.e(TAG, "Frame rendering failed", error)
-                        stopRecording()
+                        safeStopRecording()
                         stopForeground(STOP_FOREGROUND_REMOVE)
                         stopSelf()
                     }
@@ -503,7 +647,8 @@ class ScreenRecordService : Service() {
 
             if (hasAnyAudio) {
                 setupAudioEncoders(wantMic, wantSysAudio)
-                if (micRecord == null && sysRecord == null && privilegedCapture == null) {
+                val canStartMicLater = hasMicPerm
+                if (micRecord == null && sysRecord == null && privilegedCapture == null && !canStartMicLater) {
                     hasAnyAudio = false
                     try { audioEncoder?.stop() } catch (_: Exception) {}
                     try { audioEncoder?.release() } catch (_: Exception) {}
@@ -517,7 +662,7 @@ class ScreenRecordService : Service() {
                 getString(R.string.ScreenRecordService_virtual_display_name),
                 screenWidth, screenHeight, scaledDensity,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, rotationRenderer?.surface ?: inputSurface, null, null
-            )
+            ) ?: throw IllegalStateException("Capture display could not be created")
 
             if (rotationRenderer != null) {
                 getSystemService(DisplayManager::class.java).registerDisplayListener(displayListener, mainHandler)
@@ -533,26 +678,51 @@ class ScreenRecordService : Service() {
             videoEncoderThread = Thread({ drainSafely { drainVideoEncoder() } }, "VideoThread").apply { start() }
 
             isRecording = true
+            startAttemptActive = false
             isPaused = false
-            val initialMuted = !hasAnyAudio
+            val initialMuted = !(wantMic || wantSysAudio)
             isMuted = initialMuted
+            RecordingSessionStore.markStarted(this)
             RecordingStateManager.onRecordingStarted(SystemClock.elapsedRealtime(), initialMuted)
             sendStateBroadcast(STATE_START)
 
             registerScreenStateReceiver()
             updateDisplaySleepState()
 
-        } catch (e: Exception) {
-            Log.e(TAG, "Start failed: ${e.message}")
-            stopRequested = true
-            try { audioRecordingThread?.join(1000) } catch (_: Exception) {}
-            try { videoEncoderThread?.join(1000) } catch (_: Exception) {}
-            PrivilegedAccessManager.runAsync(sessionUsesRoot) { restorePrivilegedFeaturesOnStop() }
-            cleanup()
-            RecordingSessionStore.finishAsync(this)
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+        } catch (e: Throwable) {
+            if (isRecording) {
+                Log.e(TAG, "Recording failed after capture started", e)
+                try { stopRecording() } catch (t: Throwable) { Log.e(TAG, "Stop after failure", t) }
+                try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Throwable) {}
+                stopSelf()
+            } else {
+                abandonFailedStart("Recording setup failed: ${e.message}", e)
+            }
         }
+    }
+
+    /*
+     * Rolls back a startup that never produced a valid recording. The session marker is
+     * cleared without a recovery notice so the next attempt starts cleanly.
+     */
+    private fun abandonFailedStart(reason: String, error: Throwable?) {
+        Log.e(TAG, "Start failed: $reason", error)
+        startAttemptActive = false
+        stopRequested = true
+        resetStartupState()
+        try { audioRecordingThread?.join(1000) } catch (_: Exception) {}
+        try { videoEncoderThread?.join(1000) } catch (_: Exception) {}
+        try {
+            PrivilegedAccessManager.runAsync(sessionBackend) {
+                try { restorePrivilegedFeaturesOnStop() } catch (t: Throwable) {
+                    Log.w(TAG, "Privileged rollback failed", t)
+                }
+            }
+        } catch (_: Throwable) {}
+        try { cleanup() } catch (t: Throwable) { Log.w(TAG, "Cleanup after failed start", t) }
+        RecordingSessionStore.abandonStartAsync(this)
+        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Throwable) {}
+        stopSelf()
     }
 
     private fun resizeCapture(width: Int, height: Int) {
@@ -571,7 +741,7 @@ class ScreenRecordService : Service() {
             if (!isPaused) display.setSurface(renderer.surface)
         } catch (e: Exception) {
             Log.e(TAG, "Capture resize failed", e)
-            stopRecording()
+            safeStopRecording()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
@@ -618,17 +788,26 @@ class ScreenRecordService : Service() {
      */
     private fun applyPrivilegedFeaturesOnStart() {
         if (PrivilegedAccessManager.isPermissionGranted()) {
-            if (configManager.isShizukuShowTouchesEnabled) {
+            if (configManager.isShizukuShowTouchesEnabled &&
+                PrivilegedAccessManager.canControlSystemSettings()
+            ) {
                 showTouchesOverride.enableForRecording()
             }
-            if (configManager.isShizukuHideSystemBarsEnabled) {
+            if (configManager.isShizukuHideSystemBarsEnabled &&
+                PrivilegedAccessManager.canControlSystemSettings()
+            ) {
                 val success = PrivilegedAccessManager.setImmersiveMode(true)
                 if (success) hasChangedImmersive = true
             }
-            if (configManager.isShizukuEnhancedAudioEnabled) {
+            if (configManager.isMicEnabled &&
+                configManager.isShizukuEnhancedAudioEnabled &&
+                PrivilegedAccessManager.canControlEnhancedAudio()
+            ) {
                 PrivilegedAccessManager.grantEnhancedAudioPermission(this)
             }
-            if (configManager.isShizukuDirectRecordingEnabled) {
+            if (configManager.isShizukuDirectRecordingEnabled &&
+                PrivilegedAccessManager.canControlProjectMedia()
+            ) {
                 PrivilegedAccessManager.grantProjectMediaPermission(this)
             }
         }
@@ -745,6 +924,7 @@ class ScreenRecordService : Service() {
 
     private var micRetryAfterMs = 0L
     private var systemRetryAfterMs = 0L
+    @Volatile private var micCaptureWanted = false
 
     private fun readAudioSource(isMic: Boolean, buffer: ShortArray, offset: Int, count: Int): Int {
         if (stopRequested) return 0
@@ -878,7 +1058,7 @@ class ScreenRecordService : Service() {
             )
         ) {
             privilegedCaptureAttempted = true
-            PrivilegedAccessManager.runAsync(sessionUsesRoot) {
+            PrivilegedAccessManager.runAsync(sessionBackend) {
                 val upgraded = createBestPrivilegedCapture() ?: return@runAsync
                 if (stopRequested) {
                     upgraded.stopAndRelease()
@@ -897,13 +1077,13 @@ class ScreenRecordService : Service() {
     private fun createBestPrivilegedCapture(): PrivilegedAudioCapture? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         val projection = mediaProjection
-        val caps = PrivilegedAccessManager.getEnhancedAudioCapabilities(this, sessionUsesRoot)
+        val caps = PrivilegedAccessManager.getEnhancedAudioCapabilities(this, sessionBackend)
         lastEnhancedAudioCapabilities = caps
         if (caps.hasAppPrivilegedCapture && projection != null) {
             PrivilegedAudioCapture.tryCreateInProcess(projection, Process.myUid())?.let { return it }
         }
-        if (!sessionUsesRoot && caps.hasRemotePrivilegedCapture) {
-            PrivilegedAudioCapture.tryCreateShizukuPipe(this, Process.myUid(), sessionUsesRoot)?.let { return it }
+        if (sessionBackend == ConfigManager.BACKEND_SHIZUKU && caps.hasRemotePrivilegedCapture) {
+            PrivilegedAudioCapture.tryCreateShizukuPipe(this, Process.myUid(), sessionBackend)?.let { return it }
         }
         return null
     }
@@ -914,9 +1094,8 @@ class ScreenRecordService : Service() {
     private fun drainAudioEncoder() {
         val bufferInfo = MediaCodec.BufferInfo()
         val encoder = audioEncoder ?: return
-        val hasMic = micRecord != null
         val pump = AudioFramePump(
-            readMic = { buffer, offset, count -> if (hasMic) readAudioSource(true, buffer, offset, count) else 0 },
+            readMic = { buffer, offset, count -> if (micCaptureWanted) readAudioSource(true, buffer, offset, count) else 0 },
             readSystem = { buffer, offset, count -> if (systemAudioRequested) readAudioSource(false, buffer, offset, count) else 0 },
             submit = { pcm, ptsUs ->
                 val inputIndex = encoder.dequeueInputBuffer(0)
@@ -963,7 +1142,7 @@ class ScreenRecordService : Service() {
             if (!stopRequested) {
                 Log.e(TAG, "Encoding failed", e)
                 mainHandler.post {
-                    stopRecording()
+                    safeStopRecording()
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 }
@@ -981,11 +1160,17 @@ class ScreenRecordService : Service() {
             when {
                 outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     synchronized(this) {
-                        if (isAudio) audioTrackIndex = mediaMuxer!!.addTrack(encoder.outputFormat)
-                        else videoTrackIndex = mediaMuxer!!.addTrack(encoder.outputFormat)
-                        if (!muxerStarted && videoTrackIndex >= 0 && (!hasAnyAudio || audioTrackIndex >= 0)) {
-                            mediaMuxer?.start()
-                            muxerStarted = true
+                        val muxer = mediaMuxer ?: return@synchronized
+                        try {
+                            val format = encoder.outputFormat
+                            if (isAudio) audioTrackIndex = muxer.addTrack(format)
+                            else videoTrackIndex = muxer.addTrack(format)
+                            if (!muxerStarted && videoTrackIndex >= 0 && (!hasAnyAudio || audioTrackIndex >= 0)) {
+                                muxer.start()
+                                muxerStarted = true
+                            }
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Muxer track setup failed: ${e.message}")
                         }
                     }
                 }
@@ -1012,10 +1197,14 @@ class ScreenRecordService : Service() {
                                 }
                                 
                                 bufferInfo.presentationTimeUs = pts
-                                try {
-                                    mediaMuxer?.writeSampleData(if (isAudio) audioTrackIndex else videoTrackIndex, outputBuf, bufferInfo)
-                                } catch (e: Exception) {
-                                    Log.e(TAG, "Muxer write failed: ${e.message}")
+                                val muxer = mediaMuxer
+                                val trackIndex = if (isAudio) audioTrackIndex else videoTrackIndex
+                                if (muxer != null && trackIndex >= 0) {
+                                    try {
+                                        muxer.writeSampleData(trackIndex, outputBuf, bufferInfo)
+                                    } catch (e: Exception) {
+                                        Log.e(TAG, "Muxer write failed: ${e.message}")
+                                    }
                                 }
                             }
                         }
@@ -1032,78 +1221,145 @@ class ScreenRecordService : Service() {
      * Ensures proper shutdown process by terminating operations seamlessly.
      */
     private fun stopRecording() {
-        if (!isRecording) return
-        if (isPaused) {
-            totalPausedDurationUs += (System.nanoTime() / 1000 - pauseStartTimeUs).coerceAtLeast(0L)
-        } else {
-            rotationRenderer?.emitClosingFrame()
-        }
-        stopRequested = true
-        try { virtualDisplay?.setSurface(null) } catch (_: Exception) {}
-        try { rotationRenderer?.close() } catch (_: Exception) {}
-        rotationRenderer = null
-        isPaused = false
-        isMuted = false
-        RecordingStateManager.onRecordingStopped()
-
-        if (FloatingBarPolicy.shouldStopOverlayOnRecordingEnd(
-                isAlwaysShowEnabled = configManager.isAlwaysShowFloatingBarEnabled,
-                hasOverlayPermission = Settings.canDrawOverlays(this)
-            )
-        ) {
-            stopService(Intent(this, RecordingOverlayService::class.java))
-        }
-        stopService(Intent(this, CameraOverlayService::class.java))
-        stopService(Intent(this, DrawOverlayService::class.java))
-
-        PrivilegedAccessManager.runAsync(sessionUsesRoot) { restorePrivilegedFeaturesOnStop() }
-        unregisterScreenStateReceiver()
-        releaseWakeLock()
-
-        try { micRecord?.stop() } catch (_: Exception) {}
-        try { sysRecord?.stop() } catch (_: Exception) {}
-        val hadPrivilegedCapture = privilegedCapture != null
-        try { privilegedCapture?.stopAndRelease() } catch (_: Exception) {}
-        privilegedCapture = null
-        try { audioRecordingThread?.join(1500) } catch (_: Exception) {}
-        try { videoEncoderThread?.join(1500) } catch (_: Exception) {}
-        val dropWarning = trackHealth.evaluate(muxerStarted, hasAnyAudio)
-        synchronized(this) {
-            try { if (muxerStarted) mediaMuxer?.stop() } catch (e: Exception) {
-                Log.w(TAG, "Recording could not be finalized", e)
+        if (!isRecording || stopping) return
+        stopping = true
+        var finalized = false
+        var stateNotified = false
+        try {
+            if (isPaused) {
+                totalPausedDurationUs += (System.nanoTime() / 1000 - pauseStartTimeUs).coerceAtLeast(0L)
+            } else {
+                try { rotationRenderer?.emitClosingFrame() } catch (t: Throwable) {
+                    Log.w(TAG, "Closing frame failed", t)
+                }
             }
-            muxerStarted = false
-        }
+            stopRequested = true
+            try { virtualDisplay?.setSurface(null) } catch (_: Throwable) {}
+            try { rotationRenderer?.close() } catch (_: Throwable) {}
+            rotationRenderer = null
+            isPaused = false
+            isMuted = false
+            RecordingStateManager.onRecordingStopped()
+            stateNotified = true
 
-        val caps = PrivilegedAccessManager.getEnhancedAudioCapabilities(this, sessionUsesRoot)
-        cleanup()
-        if (dropWarning != RecordingTrackHealth.Warning.NONE) {
-            RecordingWarningStore.reportVideoDrop(this, dropWarning)
+            if (FloatingBarPolicy.shouldStopOverlayOnRecordingEnd(
+                    isAlwaysShowEnabled = configManager.isAlwaysShowFloatingBarEnabled,
+                    hasOverlayPermission = Settings.canDrawOverlays(this)
+                )
+            ) {
+                try { stopService(Intent(this, RecordingOverlayService::class.java)) } catch (_: Throwable) {}
+            } else {
+                try { startService(Intent(this, RecordingOverlayService::class.java)) } catch (_: Throwable) {}
+            }
+            try { stopService(Intent(this, CameraOverlayService::class.java)) } catch (_: Throwable) {}
+            try { stopService(Intent(this, DrawOverlayService::class.java)) } catch (_: Throwable) {}
+
+            PrivilegedAccessManager.runAsync(sessionBackend) {
+                try { restorePrivilegedFeaturesOnStop() } catch (t: Throwable) {
+                    Log.w(TAG, "Privileged restore failed", t)
+                }
+            }
+            unregisterScreenStateReceiver()
+            releaseWakeLock()
+
+            try { micRecord?.stop() } catch (_: Throwable) {}
+            try { sysRecord?.stop() } catch (_: Throwable) {}
+            val hadPrivilegedCapture = privilegedCapture != null
+            try { privilegedCapture?.stopAndRelease() } catch (_: Throwable) {}
+            privilegedCapture = null
+            try { audioRecordingThread?.join(5000) } catch (_: Throwable) {}
+            try { videoEncoderThread?.join(5000) } catch (_: Throwable) {}
+
+            val dropWarning = try {
+                trackHealth.evaluate(muxerStarted, hasAnyAudio)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Track health evaluation failed", t)
+                RecordingTrackHealth.Warning.NONE
+            }
+            finalized = finalizeMuxer()
+
+            val caps = try {
+                PrivilegedAccessManager.getEnhancedAudioCapabilities(this, sessionBackend)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Audio capability check failed", t)
+                null
+            }
+            cleanup()
+            if (dropWarning != RecordingTrackHealth.Warning.NONE) {
+                try { RecordingWarningStore.reportVideoDrop(this, dropWarning) } catch (_: Throwable) {}
+            }
+            val voipIssue = try {
+                VoipAudioDiagnostics.evaluateIssue(
+                    systemAudioRequested = systemAudioRequested,
+                    hasNonZeroSystemAudio = hasNonZeroSystemAudio,
+                    observedCallMode = observedCallMode,
+                    snapshots = synchronized(observedPlaybackEntries) { observedPlaybackEntries.toList() }
+                )
+            } catch (t: Throwable) {
+                Log.w(TAG, "VoIP audio evaluation failed", t)
+                VoipAudioDiagnostics.CaptureIssue.NONE
+            }
+            val blockReason = if (caps == null) EnhancedAudioDiagnostics.BlockReason.NONE else try {
+                EnhancedAudioDiagnostics.evaluateBlockReason(
+                    systemAudioRequested = systemAudioRequested,
+                    enhancedAudioEnabled = privilegedCaptureRequested,
+                    hasNonZeroSystemAudio = hasNonZeroSystemAudio,
+                    snapshots = synchronized(observedPlaybackSnapshots) { observedPlaybackSnapshots.toList() },
+                    capabilities = caps,
+                    privilegedCaptureActive = hadPrivilegedCapture
+                )
+            } catch (t: Throwable) {
+                Log.w(TAG, "Audio block evaluation failed", t)
+                EnhancedAudioDiagnostics.BlockReason.NONE
+            }
+            try {
+                when {
+                    voipIssue == VoipAudioDiagnostics.CaptureIssue.VOICE_CALL_RESTRICTED ->
+                        VoipAudioWarningStore.report(this, voipIssue)
+                    blockReason != EnhancedAudioDiagnostics.BlockReason.NONE ->
+                        EnhancedAudioWarningStore.report(this, blockReason)
+                    voipIssue != VoipAudioDiagnostics.CaptureIssue.NONE ->
+                        VoipAudioWarningStore.report(this, voipIssue)
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Audio warning notification failed", t)
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "Recording stop failed", t)
+        } finally {
+            isRecording = false
+            try {
+                if (finalized) {
+                    RecordingSessionStore.finishAsync(this, lowMemory = stoppedForLowMemory)
+                } else {
+                    RecordingSessionStore.abandonStartAsync(this)
+                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "Recording session finalization dispatch failed", t)
+            }
+            try { sendStateBroadcast(STATE_STOP) } catch (_: Throwable) {}
+            if (!stateNotified) RecordingStateManager.onRecordingStopped()
+            stopping = false
         }
-        val voipIssue = VoipAudioDiagnostics.evaluateIssue(
-            systemAudioRequested = systemAudioRequested,
-            hasNonZeroSystemAudio = hasNonZeroSystemAudio,
-            observedCallMode = observedCallMode,
-            snapshots = synchronized(observedPlaybackEntries) { observedPlaybackEntries.toList() }
-        )
-        val blockReason = EnhancedAudioDiagnostics.evaluateBlockReason(
-            systemAudioRequested = systemAudioRequested,
-            enhancedAudioEnabled = privilegedCaptureRequested,
-            hasNonZeroSystemAudio = hasNonZeroSystemAudio,
-            snapshots = synchronized(observedPlaybackSnapshots) { observedPlaybackSnapshots.toList() },
-            capabilities = caps,
-            privilegedCaptureActive = hadPrivilegedCapture
-        )
-        if (voipIssue == VoipAudioDiagnostics.CaptureIssue.VOICE_CALL_RESTRICTED) {
-            VoipAudioWarningStore.report(this, voipIssue)
-        } else if (blockReason != EnhancedAudioDiagnostics.BlockReason.NONE) {
-            EnhancedAudioWarningStore.report(this, blockReason)
-        } else if (voipIssue != VoipAudioDiagnostics.CaptureIssue.NONE) {
-            VoipAudioWarningStore.report(this, voipIssue)
+    }
+
+    private fun finalizeMuxer(): Boolean {
+        synchronized(this) {
+            val muxer = mediaMuxer ?: return false
+            if (!muxerStarted) return false
+            for (attempt in 0..1) {
+                try {
+                    muxer.stop()
+                    return true
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Muxer stop attempt ${attempt + 1} failed", t)
+                    if (attempt == 0) {
+                        try { Thread.sleep(200) } catch (_: InterruptedException) {}
+                    }
+                }
+            }
+            return false
         }
-        isRecording = false
-        RecordingSessionStore.finishAsync(this, lowMemory = stoppedForLowMemory)
-        sendStateBroadcast(STATE_STOP)
     }
 
     /*
@@ -1153,7 +1409,7 @@ class ScreenRecordService : Service() {
         if (!isRecording && !isStarting) return
         val stop = {
             stoppedForLowMemory = true
-            stopRecording()
+            safeStopRecording()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
@@ -1164,7 +1420,14 @@ class ScreenRecordService : Service() {
      * Dispatches intent to app components signaling recording phase change.
      */
     private fun sendStateBroadcast(state: String) {
-        sendBroadcast(Intent(ACTION_STATE_CHANGED).apply { putExtra(EXTRA_STATE, state) })
+        try {
+            sendBroadcast(Intent(ACTION_STATE_CHANGED).apply {
+                putExtra(EXTRA_STATE, state)
+                setPackage(packageName)
+            })
+        } catch (t: Throwable) {
+            Log.w(TAG, "Cannot broadcast recording state $state", t)
+        }
     }
 
     /*
@@ -1282,8 +1545,12 @@ class ScreenRecordService : Service() {
      * Updates the foreground notification dynamically when states change.
      */
     private fun updateNotification() {
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.notify(NOTIFICATION_ID, buildRecordingNotification())
+        try {
+            val manager = getSystemService(NotificationManager::class.java)
+            manager.notify(NOTIFICATION_ID, buildRecordingNotification())
+        } catch (t: Throwable) {
+            Log.w(TAG, "Cannot update recording notification", t)
+        }
     }
 
     /*
@@ -1299,19 +1566,34 @@ class ScreenRecordService : Service() {
      */
     override fun onDestroy() {
         serviceDestroyed = true
+        liveShowTouchesOverride = null
+        RecordingStateManager.setCountingDown(false)
+        if (!::configManager.isInitialized) {
+            super.onDestroy()
+            return
+        }
         if (startupPending) {
             // Enqueue rollback before a later session can enqueue its startup commands.
-            PrivilegedAccessManager.runAsync(sessionUsesRoot) { restorePrivilegedFeaturesOnStop(onlyChanged = true) }
+            PrivilegedAccessManager.runAsync(sessionBackend) { restorePrivilegedFeaturesOnStop(onlyChanged = true) }
         }
+        if (startAttemptActive && !isRecording) {
+            // The service was destroyed before the first frame; never report this as interrupted.
+            isStarting = false
+            sendStateBroadcast(STATE_START_FAILED)
+            RecordingSessionStore.abandonStartAsync(this)
+        }
+        startAttemptActive = false
         isStarting = false
-        stopRecording()
+        safeStopRecording()
         releaseWakeLock()
         if (FloatingBarPolicy.shouldStopOverlayOnRecordingEnd(
                 isAlwaysShowEnabled = configManager.isAlwaysShowFloatingBarEnabled,
                 hasOverlayPermission = Settings.canDrawOverlays(this)
             )
         ) {
-            stopService(Intent(this, RecordingOverlayService::class.java))
+            try { stopService(Intent(this, RecordingOverlayService::class.java)) } catch (_: Throwable) {}
+        } else {
+            try { startService(Intent(this, RecordingOverlayService::class.java)) } catch (_: Throwable) {}
         }
         RecordingStateManager.notifyListeners()
         super.onDestroy()

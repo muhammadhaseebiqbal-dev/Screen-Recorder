@@ -19,7 +19,8 @@ internal object VideoEncoderCatalog {
         val mimeType: String,
         val supportsSurface: Boolean,
         val hardwareAccelerated: Boolean,
-        val supportsVbr: Boolean
+        val supportsVbr: Boolean,
+        val maxFrameRate: Int = 0
     )
 
     fun mimeForKey(encoderKey: String): String = when (encoderKey) {
@@ -66,6 +67,24 @@ internal object VideoEncoderCatalog {
         return result
     }
 
+    fun maxSupportedFps(candidate: EncoderCandidate, width: Int, height: Int): Int {
+        if (candidate.maxFrameRate > 0) return candidate.maxFrameRate
+        return try {
+            val info = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+                .firstOrNull { it.name == candidate.name } ?: return 0
+            val caps = info.getCapabilitiesForType(candidate.mimeType)
+            val directRange = caps.videoCapabilities?.getSupportedFrameRatesFor(width, height)
+            val fallbackRange = caps.videoCapabilities?.supportedFrameRates
+            val maxFrameRate = maxOf(
+                (directRange?.upper as? Int)?.coerceAtLeast(0) ?: 0,
+                (fallbackRange?.upper as? Int)?.coerceAtLeast(0) ?: 0
+            )
+            return maxFrameRate
+        } catch (_: Exception) {
+            0
+        }
+    }
+
     fun deviceEncoders(): List<EncoderCandidate> {
         val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
         val candidates = mutableListOf<EncoderCandidate>()
@@ -87,12 +106,18 @@ internal object VideoEncoderCatalog {
                 val supportsVbr = caps.encoderCapabilities?.isBitrateModeSupported(
                     MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
                 ) == true
+                val maxFrameRate = try {
+                    (caps.videoCapabilities?.supportedFrameRates?.upper as? Int)?.coerceAtLeast(0) ?: 0
+                } catch (_: Exception) {
+                    0
+                }
                 candidates += EncoderCandidate(
                     name = info.name,
                     mimeType = type,
                     supportsSurface = supportsSurface,
                     hardwareAccelerated = hw,
-                    supportsVbr = supportsVbr
+                    supportsVbr = supportsVbr,
+                    maxFrameRate = maxFrameRate
                 )
             }
         }

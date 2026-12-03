@@ -1,6 +1,5 @@
 package com.haseeb.recorder.ui.activity
 
-import android.Manifest
 import android.annotation.SuppressLint
 import android.content.*
 import android.content.pm.PackageManager
@@ -28,6 +27,8 @@ import com.haseeb.recorder.recording.EnhancedAudioWarningStore
 import com.haseeb.recorder.recording.ScreenRecordService
 import com.haseeb.recorder.recording.RecordingSessionStore
 import com.haseeb.recorder.recording.VoipAudioWarningStore
+import com.haseeb.recorder.privileged.PrivilegedAccessManager
+import com.haseeb.recorder.shizuku.ShizukuManager
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.haseeb.recorder.ui.adapter.VideoAdapter
 import com.haseeb.recorder.ui.dialog.SettingsBottomSheet
@@ -53,6 +54,30 @@ class MainActivity : AppCompatActivity() {
     private var warningDialog: androidx.appcompat.app.AlertDialog? = null
     private var enhancedAudioDialog: androidx.appcompat.app.AlertDialog? = null
     private var voipWarningDialog: androidx.appcompat.app.AlertDialog? = null
+    private var autoGrantAttempted = false
+    private var overlaySettingsLaunched = false
+    private var startupShizukuFlowResolved = false
+    private var waitingForShizukuStartup = false
+    private val shizukuStartupListener: (Boolean) -> Unit = { _ ->
+        binding.root.post {
+            if (waitingForShizukuStartup) {
+                waitingForShizukuStartup = false
+                startupShizukuFlowResolved = true
+                // If Shizuku was granted, let it auto-grant supported permissions first.
+                if (ShizukuManager.isPermissionGranted()) {
+                    autoGrantAttempted = false
+                }
+                performFullPermissionCheck()
+            }
+        }
+    }
+
+    private val privilegedPermissionListener: (Boolean) -> Unit = { granted ->
+        if (granted) {
+            autoGrantAttempted = false
+            binding.root.post { performFullPermissionCheck() }
+        }
+    }
 
     private val recordingStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -137,7 +162,7 @@ class MainActivity : AppCompatActivity() {
      * Sets up the RecyclerView with a LinearLayoutManager and the video adapter.
      */
     private fun setupRecyclerView() {
-        adapter = VideoAdapter()
+        adapter = VideoAdapter(onVideosChanged = { loadVideos() })
         binding.recyclerView.layoutManager = LinearLayoutManager(this)
         binding.recyclerView.adapter = adapter
     }
@@ -162,6 +187,47 @@ class MainActivity : AppCompatActivity() {
      * Only loads videos if all permissions are already granted.
      */
     private fun performFullPermissionCheck() {
+        if (isFinishing || isDestroyed) return
+
+        if (!startupShizukuFlowResolved) {
+            when {
+                ShizukuManager.isPermissionGranted() -> {
+                    startupShizukuFlowResolved = true
+                }
+                ShizukuManager.isShizukuRunning() -> {
+                    waitingForShizukuStartup = true
+                    ShizukuManager.requestPermissionExplicit()
+                    binding.root.postDelayed({
+                        if (waitingForShizukuStartup && !isFinishing && !isDestroyed) {
+                            waitingForShizukuStartup = false
+                            startupShizukuFlowResolved = true
+                            performFullPermissionCheck()
+                        }
+                    }, 60000)
+                    return
+                }
+                else -> {
+                    startupShizukuFlowResolved = true
+                }
+            }
+        }
+
+        if (PrivilegedAccessManager.isPermissionGranted() &&
+            !autoGrantAttempted &&
+            !PrivilegedAccessManager.hasRequiredAppPermissions(this, includeCamera = true)
+        ) {
+            autoGrantAttempted = true
+            PrivilegedAccessManager.runAsync {
+                try {
+                    PrivilegedAccessManager.grantRequiredPermissions(this)
+                } finally {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) performFullPermissionCheck()
+                    }
+                }
+            }
+            return
+        }
         if (!checkAndRequestRuntimePermissions()) return
         if (!checkOverlayPermission()) return
         syncAlwaysOnFloatingBar()
@@ -170,13 +236,10 @@ class MainActivity : AppCompatActivity() {
 
     /*
      * Checks and requests runtime permissions adapted for the current Android version.
+     * A privileged backend grant is applied before the system prompt is shown.
      */
     private fun checkAndRequestRuntimePermissions(): Boolean {
-        val permissions = mutableListOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            permissions.add(Manifest.permission.POST_NOTIFICATIONS)
-        }
+        val permissions = PrivilegedAccessManager.requiredRuntimePermissions(includeCamera = true)
 
         val missing = permissions.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
@@ -191,13 +254,35 @@ class MainActivity : AppCompatActivity() {
     }
 
     /*
-     * Checks overlay permission and opens the system settings page if not granted.
+     * Checks overlay permission and opens the system settings page once if it is missing.
      */
     private fun checkOverlayPermission(): Boolean {
-        return if (!Settings.canDrawOverlays(this)) {
+        if (Settings.canDrawOverlays(this)) return true
+        if (overlaySettingsLaunched) return false
+        overlaySettingsLaunched = true
+        try {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-            false
-        } else true
+        } catch (_: Exception) {
+            overlaySettingsLaunched = false
+        }
+        return false
+    }
+
+    /*
+     * Continues the permission flow after the runtime prompt has been answered.
+     */
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_PERMISSIONS_CODE &&
+            grantResults.isNotEmpty() &&
+            grantResults.all { it == PackageManager.PERMISSION_GRANTED }
+        ) {
+            performFullPermissionCheck()
+        }
     }
 
     /*
@@ -250,9 +335,16 @@ class MainActivity : AppCompatActivity() {
                 MediaStore.Video.Media.HEIGHT
             )
 
-            val selection = "${MediaStore.Video.Media.DISPLAY_NAME} LIKE ?" +
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) " AND ${MediaStore.MediaColumns.IS_PENDING} = 0" else ""
-            val selectionArgs = arrayOf("ScreenRecord_%.mp4")
+            val selection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                "(${MediaStore.Video.Media.DISPLAY_NAME} LIKE ? OR ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?) AND ${MediaStore.MediaColumns.IS_PENDING} = 0"
+            } else {
+                "${MediaStore.Video.Media.DISPLAY_NAME} LIKE ?"
+            }
+            val selectionArgs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                arrayOf("ScreenRecord_%.mp4", "DCIM/ScreenRecorder%")
+            } else {
+                arrayOf("ScreenRecord_%.mp4")
+            }
 
             contentResolver.query(
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
@@ -280,7 +372,7 @@ class MainActivity : AppCompatActivity() {
 
                     if (size > 0L) {
                         val uri = Uri.withAppendedPath(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id.toString())
-                        val fallbackQuality = if (width > 0 && height > 0) "${kotlin.math.min(width, height)}p" else null
+                        val fallbackQuality = if (width > 0 && height > 0) getString(R.string.video_quality_p_format, kotlin.math.min(width, height)) else null
                         videos.add(VideoFile(id, uri, name, duration, size, dateAdded, fallbackQuality))
                     }
                 }
@@ -294,15 +386,16 @@ class MainActivity : AppCompatActivity() {
                     if (pickedDir != null && pickedDir.isDirectory) {
                         val docFiles = pickedDir.listFiles()
                         for (docFile in docFiles) {
-                            if (docFile.isFile && docFile.name?.startsWith("ScreenRecord_") == true && docFile.name?.endsWith(".mp4") == true) {
-                                val alreadyAdded = videos.any { it.name == docFile.name }
+                            val docName = docFile.name ?: continue
+                            if (docFile.isFile && docName.endsWith(".mp4", ignoreCase = true)) {
+                                val alreadyAdded = videos.any { it.name == docName }
                                 if (!alreadyAdded && docFile.length() > 0L) {
-                                    val generatedId = (docFile.name ?: "").hashCode().toLong()
+                                    val generatedId = docName.hashCode().toLong()
                                     videos.add(
                                         VideoFile(
                                             id = generatedId,
                                             uri = docFile.uri,
-                                            name = docFile.name ?: "",
+                                            name = docName,
                                             duration = 0L,
                                             size = docFile.length(),
                                             dateAdded = docFile.lastModified() / 1000,
@@ -319,12 +412,14 @@ class MainActivity : AppCompatActivity() {
 
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                 val directory = java.io.File(getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: filesDir, "ScreenRecorder")
-                directory.listFiles()?.filter { it.name.startsWith("ScreenRecord_") && it.extension == "mp4" && it.length() > 0 }
+                directory.listFiles()?.filter { it.extension.equals("mp4", ignoreCase = true) && it.length() > 0 }
                     ?.forEach { file ->
-                        val uri = androidx.core.content.FileProvider.getUriForFile(this@MainActivity,
-                            "$packageName.recording_files", file)
-                        videos.add(VideoFile(file.name.hashCode().toLong(), uri, file.name,
-                            0L, file.length(), file.lastModified() / 1000, null))
+                        if (videos.none { it.name == file.name }) {
+                            val uri = androidx.core.content.FileProvider.getUriForFile(this@MainActivity,
+                                "$packageName.recording_files", file)
+                            videos.add(VideoFile(file.name.hashCode().toLong(), uri, file.name,
+                                0L, file.length(), file.lastModified() / 1000, null))
+                        }
                     }
             }
             videos.sortByDescending { it.dateAdded }
@@ -374,6 +469,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        PrivilegedAccessManager.addPermissionListener(privilegedPermissionListener)
+        ShizukuManager.addPermissionListener(shizukuStartupListener)
+    }
+
+    override fun onStop() {
+        ShizukuManager.removePermissionListener(shizukuStartupListener)
+        PrivilegedAccessManager.removePermissionListener(privilegedPermissionListener)
+        super.onStop()
+    }
+
     /*
      * Syncs the FAB state whenever the activity comes to the foreground.
      */
@@ -381,6 +488,22 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         syncRecordingUi()
         syncAlwaysOnFloatingBar()
+        if (overlaySettingsLaunched && Settings.canDrawOverlays(this)) {
+            // Continue the permission flow after the user returns from the overlay settings page.
+            overlaySettingsLaunched = false
+            autoGrantAttempted = false
+            performFullPermissionCheck()
+        }
+        if (waitingForShizukuStartup) {
+            binding.root.postDelayed({
+                if (waitingForShizukuStartup && !isFinishing && !isDestroyed) {
+                    // Dialog dismissed/returned without a resolved grant; continue startup flow.
+                    waitingForShizukuStartup = false
+                    startupShizukuFlowResolved = true
+                    performFullPermissionCheck()
+                }
+            }, 500)
+        }
     }
 
     private fun syncAlwaysOnFloatingBar() {
@@ -393,6 +516,8 @@ class MainActivity : AppCompatActivity() {
         )
         if (shouldRun) {
             startService(Intent(this, RecordingOverlayService::class.java))
+        } else {
+            stopService(Intent(this, RecordingOverlayService::class.java))
         }
     }
 
