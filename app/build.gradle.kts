@@ -20,15 +20,6 @@ android {
         includeInBundle = false
     }
 
-    signingConfigs {
-        create("release") {
-            storeFile = file("../signing/screenrecord-release.p12")
-            storePassword = "screenrecord123"
-            keyAlias = "screenrecord"
-            keyPassword = "screenrecord123"
-        }
-    }
-
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -36,7 +27,6 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("release")
         }
         
         debug {
