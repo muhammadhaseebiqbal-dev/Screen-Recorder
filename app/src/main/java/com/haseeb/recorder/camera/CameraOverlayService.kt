@@ -35,12 +35,12 @@ import android.view.animation.DecelerateInterpolator
 import android.widget.RelativeLayout
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
-import androidx.appcompat.view.ContextThemeWrapper
 import com.haseeb.recorder.R
 import com.haseeb.recorder.data.ConfigManager
 import com.haseeb.recorder.databinding.OverlayCameraBinding
 import com.haseeb.recorder.recording.RecordingStateManager
 import com.haseeb.recorder.recording.ScreenRecordService
+import com.haseeb.recorder.util.OverlayTheme
 import kotlin.math.abs
 
 /*
@@ -77,6 +77,16 @@ class CameraOverlayService : Service() {
     private lateinit var configManager: ConfigManager
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var cameraThread: android.os.HandlerThread? = null
+    private var cameraHandler: Handler? = null
+
+    private fun ensureCameraHandler(): Handler {
+        val existing = cameraHandler
+        if (existing != null) return existing
+        val thread = android.os.HandlerThread("CameraOverlay").apply { start() }
+        cameraThread = thread
+        return Handler(thread.looper).also { cameraHandler = it }
+    }
 
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
@@ -227,7 +237,7 @@ class CameraOverlayService : Service() {
      * Inflates layout, positions window at comfortable bottom default location, and registers touch listeners.
      */
     private fun createOverlay(): Boolean {
-        val themedContext = ContextThemeWrapper(this, R.style.Theme_ScreenRecorder)
+        val themedContext = OverlayTheme.wrap(this, configManager)
         binding = OverlayCameraBinding.inflate(LayoutInflater.from(themedContext))
         val view = binding!!.root
 
@@ -622,26 +632,33 @@ class CameraOverlayService : Service() {
             previewSize = choosePreviewSize(map?.getOutputSizes(SurfaceTexture::class.java)
                 ?.map { PreviewSize(it.width, it.height) }.orEmpty())
             if (previewSize == null) { failCamera("No supported camera preview size"); return }
+            val handler = ensureCameraHandler()
             manager.openCamera(cameraId, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
-                    if (destroyed || stopping || !previewState.opened(token)) {
-                        camera.close()
-                        return
+                    mainHandler.post {
+                        if (destroyed || stopping || !previewState.opened(token)) {
+                            camera.close()
+                            return@post
+                        }
+                        cameraDevice = camera
+                        startCameraPreview()
                     }
-                    cameraDevice = camera
-                    startCameraPreview()
                 }
 
                 override fun onDisconnected(camera: CameraDevice) {
                     camera.close()
-                    if (previewState.isCurrent(token)) failCamera("Camera disconnected")
+                    mainHandler.post {
+                        if (previewState.isCurrent(token)) failCamera("Camera disconnected")
+                    }
                 }
 
                 override fun onError(camera: CameraDevice, error: Int) {
                     camera.close()
-                    if (previewState.isCurrent(token)) failCamera("Camera error: $error")
+                    mainHandler.post {
+                        if (previewState.isCurrent(token)) failCamera("Camera error: $error")
+                    }
                 }
-            }, mainHandler)
+            }, handler)
         } catch (e: Exception) {
             failCamera("Open camera failed", e)
         }
@@ -662,25 +679,30 @@ class CameraOverlayService : Service() {
             val request = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                 addTarget(surface)
             }.build()
+            val handler = ensureCameraHandler()
             device.createCaptureSession(listOf(surface), object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(session: CameraCaptureSession) {
-                    if (destroyed || stopping || !previewState.isCurrent(token) || cameraDevice !== device) {
-                        session.close()
-                        return
-                    }
-                    captureSession = session
-                    try {
-                        session.setRepeatingRequest(request, null, mainHandler)
-                    } catch (e: Exception) {
-                        failCamera("Repeating request failed", e)
+                    mainHandler.post {
+                        if (destroyed || stopping || !previewState.isCurrent(token) || cameraDevice !== device) {
+                            session.close()
+                            return@post
+                        }
+                        captureSession = session
+                        try {
+                            session.setRepeatingRequest(request, null, handler)
+                        } catch (e: Exception) {
+                            failCamera("Repeating request failed", e)
+                        }
                     }
                 }
 
                 override fun onConfigureFailed(session: CameraCaptureSession) {
                     session.close()
-                    if (previewState.isCurrent(token)) failCamera("Camera preview configuration failed")
+                    mainHandler.post {
+                        if (previewState.isCurrent(token)) failCamera("Camera preview configuration failed")
+                    }
                 }
-            }, mainHandler)
+            }, handler)
         } catch (e: Exception) {
             failCamera("Start preview failed", e)
         }
@@ -717,6 +739,9 @@ class CameraOverlayService : Service() {
         }
         binding = null
         pendingSurfaceTexture = null
+        cameraHandler = null
+        cameraThread?.quitSafely()
+        cameraThread = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }

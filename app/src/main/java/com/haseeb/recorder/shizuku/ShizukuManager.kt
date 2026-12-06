@@ -9,6 +9,7 @@ import android.os.Build
 import android.util.Log
 import rikka.shizuku.Shizuku
 import com.haseeb.recorder.privileged.ShellCommandRunner
+import com.haseeb.recorder.privileged.ShellResult
 
 /*
  * Manages Shizuku privileged service interactions, permission requests, and shell execution.
@@ -162,22 +163,38 @@ object ShizukuManager {
     /*
      * Executes an arbitrary shell command using Shizuku privileged process.
      */
-    fun executeShell(command: String): Boolean {
-        if (!isPermissionGranted()) return false
+    fun executeShell(command: String): Boolean = executeShellResult(command).success
+
+    fun executeShellResult(command: String): ShellResult {
+        if (!isPermissionGranted()) return ShellResult(null)
         return try {
-            val newProcessMethod = Shizuku::class.java.getDeclaredMethod(
+            val service = Shizuku::class.java.getDeclaredMethod("requireService").apply {
+                isAccessible = true
+            }.invoke(null) ?: return ShellResult(null)
+            val newProcessMethod = service.javaClass.getMethod(
                 "newProcess",
                 Array<String>::class.java,
                 Array<String>::class.java,
                 String::class.java
-            ).apply {
-                isAccessible = true
+            )
+            val process = newProcessMethod.invoke(
+                service,
+                arrayOf("sh", "-c", command),
+                null,
+                null
+            )
+            val shellProcess = if (process is Process) {
+                process
+            } else {
+                val wrapperClass = Class.forName("rikka.shizuku.ShizukuRemoteProcess")
+                val constructor = wrapperClass.declaredConstructors.first { it.parameterCount == 1 }
+                constructor.isAccessible = true
+                constructor.newInstance(process) as Process
             }
-            val process = newProcessMethod.invoke(null, arrayOf("sh", "-c", command), null, null) as Process
-            ShellCommandRunner().runProcess(process).success
+            ShellCommandRunner().runProcess(shellProcess)
         } catch (e: Exception) {
             Log.e(TAG, "executeShell failed for command '$command': ${e.message}")
-            false
+            ShellResult(null)
         }
     }
 
@@ -194,9 +211,9 @@ object ShizukuManager {
      */
     fun setImmersiveMode(enabled: Boolean): Boolean {
         return if (enabled) {
-            executeShell("settings put global policy_control immersive.full=*")
+            executeShell("settings put global policy_control 'immersive.full=*'")
         } else {
-            executeShell("settings put global policy_control null* || settings delete global policy_control")
+            executeShell("settings delete global policy_control")
         }
     }
 

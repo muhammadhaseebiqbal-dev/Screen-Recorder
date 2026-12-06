@@ -35,10 +35,11 @@ internal object SystemAudioPolicy {
         brand: String,
         forceStandardMic: Boolean = false
     ): IntArray {
-        if (!simultaneousSystemAudio || forceStandardMic || isCommunicationHalSensitiveDevice(manufacturer, brand)) {
-            return intArrayOf(MediaRecorder.AudioSource.MIC)
+        if (forceStandardMic) return intArrayOf(MediaRecorder.AudioSource.MIC)
+        if (simultaneousSystemAudio && !isCommunicationHalSensitiveDevice(manufacturer, brand)) {
+            return intArrayOf(MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.VOICE_COMMUNICATION)
         }
-        return intArrayOf(MediaRecorder.AudioSource.VOICE_COMMUNICATION, MediaRecorder.AudioSource.MIC)
+        return intArrayOf(MediaRecorder.AudioSource.MIC)
     }
 
     fun shouldFallbackToStandardMic(

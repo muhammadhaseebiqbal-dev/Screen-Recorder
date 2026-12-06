@@ -3,7 +3,7 @@ package com.haseeb.recorder.privileged
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-internal data class ShellResult(val exitCode: Int?, val output: String = "") {
+data class ShellResult(val exitCode: Int?, val output: String = "") {
     val success: Boolean get() = exitCode == 0
 }
 
@@ -44,7 +44,17 @@ internal class ShellCommandRunner(
             catch (_: Exception) {}
         }
         return try {
-            if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
+            val finished = try {
+                val waitForTimeout = process.javaClass.getMethod(
+                    "waitForTimeout",
+                    Long::class.javaPrimitiveType,
+                    TimeUnit::class.java
+                )
+                waitForTimeout.invoke(process, timeoutSeconds, TimeUnit.SECONDS) as Boolean
+            } catch (_: Exception) {
+                process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+            }
+            if (!finished) {
                 process.destroy()
                 ShellResult(null)
             } else {

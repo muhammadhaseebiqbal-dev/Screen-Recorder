@@ -33,4 +33,3 @@
 - Microphone noise suppression and echo cancellation depend on the device. Occasional blended-vocal or pitch artifacts reported during simultaneous microphone and internal audio capture have no confirmed cause yet. Complete speaker-bleed removal is not guaranteed.
 - Auto orientation keeps the video's starting dimensions; it does not change the MP4 frame dimensions mid-recording.
 - Always-on floating recording controls (#27) are outside the current product direction. WeChat audio capture (#24) remains unverified.
-

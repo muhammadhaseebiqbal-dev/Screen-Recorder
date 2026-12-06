@@ -1,12 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="privileged_features_header">高级录屏控制</string>
+    <string name="privileged_backend_shizuku" translatable="false">Shizuku</string>
+    <string name="privileged_backend_dhizuku" translatable="false">Dhizuku</string>
     <string name="privileged_backend_root">Root</string>
-    <string name="privileged_backend_summary">选择 Shizuku 或 Root 权限。Root 需要设备已获取 Root，并在 Root 管理器中授权。录制期间无法切换。</string>
+    <string name="privileged_backend_summary">选择 Shizuku、Dhizuku 或 Root 权限。Root 需要设备已获取 Root，并在 Root 管理器中授权。录制期间无法切换。</string>
     <string name="privileged_status_title">权限状态</string>
     <string name="privileged_root_requesting">等待 Root 授权…</string>
     <string name="privileged_root_granted">已获得 Root 权限</string>
     <string name="privileged_root_unavailable">Root 不可用或授权被拒绝，点击重试</string>
+    <string name="privileged_dhizuku_requesting">正在等待 Dhizuku 授權…</string>
+    <string name="privileged_dhizuku_granted">已獲得 Dhizuku 授權</string>
+    <string name="privileged_dhizuku_limited">已獲得 Dhizuku 授權 — 系統選項需要 Shizuku 或 Root</string>
+    <string name="privileged_dhizuku_waiting">Dhizuku 可用，點擊授權</string>
+    <string name="privileged_dhizuku_unavailable">Dhizuku 未安裝或未啟用</string>
+    <string name="privileged_permissions_granted_title">權限已就緒</string>
+    <string name="privileged_permissions_granted_text">螢幕錄製存取權及所有必要權限已授予。</string>
     <string name="app_name">屏幕录制</string>
     <string name="activity_about_title">关于</string>
     <string name="AboutActivity_title">关于</string>
@@ -204,9 +213,16 @@
     <string name="SettingsBottomSheet_language_system">系统语言</string>
     <string name="SettingsBottomSheet_language_btn_ok">确定</string>
     <string name="SettingsBottomSheet_language_btn_cancel">取消</string>
+    <string name="SettingsBottomSheet_storage_permission_failed">無法保留對所選取資料夾的存取權限。請選擇可授予永久存取權限的資料夾。</string>
+    <string name="camera_preview_notification_title">相機預覽已啟用</string>
+    <string name="camera_preview_unavailable">無法啟動相機預覽。請檢查相機權限，關閉其他正在使用相機的應用程式，然後再試一次。</string>
+    <string name="camera_preview_permission_required">預覽需要相機權限。</string>
     <string name="overlay_camera_desc_switch">切换前后摄像头</string>
     <string name="overlay_camera_desc_close">关闭摄像头悬浮窗</string>
     <string name="overlay_camera_desc_resize">调整摄像头尺寸</string>
+    <string name="video_item_date_format">yyyy年M月d日</string>
+    <string name="video_item_size_mb_format">%.1f MB</string>
+    <string name="video_quality_p_format">%1$dp</string>
     <string name="CameraOverlay_desc_switch">切换前后摄像头</string>
     <string name="CameraOverlay_desc_close">关闭摄像头悬浮窗</string>
     <string name="CameraOverlay_desc_resize">调整摄像头尺寸</string>
@@ -321,11 +337,12 @@
     <string name="ConfigManager_storage_default">默认路径 (DCIM/ScreenRecorder)</string>
     <string name="ConfigManager_storage_custom">自定义: %1$s</string>
     <string name="LocaleHelper_language_system">系统语言</string>
+    <string name="recording_countdown_failed">無法顯示倒數計時。錄製未開始。請再試一次。</string>
+    <string name="countdown_skip_timer">略過計時器</string>
+    <string name="countdown_cancel">取消</string>
     <string name="AboutActivity_dialog_update_notes_header">更新日志</string>
     <string name="AboutActivity_dialog_update_no_notes">此版本未提供发行说明。</string>
     <string name="sheet_settings_encoder_av1">AV1</string>
-    <string name="sheet_settings_hide_floating_ball_title">錄製時隱藏懸浮球</string>
-    <string name="sheet_settings_hide_floating_ball_summary">在全螢幕或單一應用程式錄製期間將懸浮控制項從影片中隱藏；通知列仍可控制，暫停或停止後會自動重新顯示。</string>
     <string name="RecordingSessionStore_title">录屏已中断</string>
     <string name="RecordingSessionStore_recovered">录屏保存完成前，应用已关闭。现在视频已保存。</string>
     <string name="RecordingSessionStore_removed">录屏无法完成。未完成的视频无法恢复，已被删除。</string>

@@ -20,7 +20,10 @@ internal object OverlayCaptureExclusion {
         canSkipScreenshot: Boolean
     ): ExclusionMode {
         if (!hideEnabled || !isRecording || isPaused) return ExclusionMode.NONE
-        return if (canSkipScreenshot) ExclusionMode.SKIP_SCREENSHOT else ExclusionMode.HIDE_OVERLAY
+        // Excluding the control bar requires the privileged screenshot-skip flag so it
+        // stays visible on screen. Without it, leave the bar visible instead of hiding
+        // the controls the user explicitly enabled.
+        return if (canSkipScreenshot) ExclusionMode.SKIP_SCREENSHOT else ExclusionMode.NONE
     }
 
     fun canUseSkipScreenshot(context: Context): Boolean {

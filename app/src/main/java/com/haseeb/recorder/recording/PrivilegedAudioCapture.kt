@@ -14,7 +14,6 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.annotation.RequiresApi
-import com.haseeb.recorder.privileged.PrivilegedAccessManager
 import com.haseeb.recorder.shizuku.IEnhancedAudioService
 import com.haseeb.recorder.shizuku.ShizukuManager
 import rikka.shizuku.Shizuku
@@ -218,9 +217,11 @@ internal class PrivilegedAudioCapture private constructor(
         fun tryCreateShizukuPipe(
             context: Context,
             excludeUid: Int,
-            sessionUsesRoot: Boolean
+            sessionBackend: String
         ): PrivilegedAudioCapture? {
-            if (sessionUsesRoot || PrivilegedAccessManager.usesRoot || !ShizukuManager.isPermissionGranted()) {
+            if (sessionBackend != com.haseeb.recorder.data.ConfigManager.BACKEND_SHIZUKU ||
+                !ShizukuManager.isPermissionGranted()
+            ) {
                 return null
             }
             val latch = CountDownLatch(1)
