@@ -1,4 +1,4 @@
-name: Build APK
+name: Build Android APK
 
 on:
   workflow_dispatch:
@@ -17,16 +17,19 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - name: Prepare Gradle properties & SDK 37
+        run: |
+          if [ -f "gradle.properties" ]; then
+            sed -i '/android\.aapt2FromMavenOverride/d' gradle.properties
+          fi
+          if [ -d "$ANDROID_HOME" ]; then
+            yes | sdkmanager --licenses >/dev/null 2>&1 || true
+            sdkmanager "platforms;android-37" "build-tools;35.0.0" >/dev/null 2>&1 || true
+          fi
 
       - name: Build Debug APK
         run: |
           if [ -f "./gradlew" ]; then
-            chmod +x ./gradlew
-            ./gradlew assembleDebug --stacktrace
-          elif [ -f "./Screen-Recorder-master/gradlew" ]; then
-            cd Screen-Recorder-master
             chmod +x ./gradlew
             ./gradlew assembleDebug --stacktrace
           else
