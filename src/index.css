@@ -1,0 +1,150 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Default Coral-Red & Pure White Theme (User Requested Redesign) */
+:root {
+  --m3-primary: #F04E3E;
+  --m3-on-primary: #FFFFFF;
+  --m3-primary-container: #FFE8E5;
+  --m3-on-primary-container: #410E08;
+  --m3-secondary: #6B5B58;
+  --m3-secondary-container: #F5F6F8;
+  --m3-on-secondary-container: #201A19;
+  --m3-error: #BA1A1A;
+  --m3-on-error: #FFFFFF;
+  --m3-background: #FFFFFF;
+  --m3-on-background: #1A1A1A;
+  --m3-surface: #FFFFFF;
+  --m3-on-surface: #1A1A1A;
+  --m3-on-surface-variant: #6B7280;
+  --m3-outline: #9CA3AF;
+  --m3-outline-variant: #E5E7EB;
+  --m3-surface-container-low: #FAFAFB;
+  --m3-surface-container: #F4F5F7;
+  --m3-surface-container-high: #ECEEF2;
+  --m3-surface-container-highest: #E2E5EB;
+}
+
+/* Dynamic Colors Preset (Material 3 Expressive Teal-Slate) */
+:root[data-dynamic="true"] {
+  --m3-primary: #1B6575;
+  --m3-on-primary: #FFFFFF;
+  --m3-primary-container: #BBEBF7;
+  --m3-on-primary-container: #001F26;
+  --m3-secondary: #4B6268;
+  --m3-secondary-container: #CEE6ED;
+  --m3-on-secondary-container: #061E24;
+  --m3-error: #BA1A1A;
+  --m3-on-error: #FFFFFF;
+  --m3-background: #F6FAFB;
+  --m3-on-background: #171D1E;
+  --m3-surface: #F6FAFB;
+  --m3-on-surface: #171D1E;
+  --m3-on-surface-variant: #40484B;
+  --m3-outline: #70787B;
+  --m3-outline-variant: #C0C8CB;
+  --m3-surface-container-low: #F0F4F5;
+  --m3-surface-container: #EAEEEF;
+  --m3-surface-container-high: #E4E9EA;
+  --m3-surface-container-highest: #DEE3E4;
+}
+
+.dark {
+  --m3-primary: #FF7A6B;
+  --m3-on-primary: #52120B;
+  --m3-primary-container: #732016;
+  --m3-on-primary-container: #FFDAD5;
+  --m3-secondary: #D4C3C0;
+  --m3-secondary-container: #2B2423;
+  --m3-on-secondary-container: #F2E4E2;
+  --m3-error: #FFB4AB;
+  --m3-on-error: #690005;
+  --m3-background: #121214;
+  --m3-on-background: #F3F4F6;
+  --m3-surface: #121214;
+  --m3-on-surface: #F3F4F6;
+  --m3-on-surface-variant: #9CA3AF;
+  --m3-outline: #6B7280;
+  --m3-outline-variant: #2E2E34;
+  --m3-surface-container-low: #18181B;
+  --m3-surface-container: #1E1E22;
+  --m3-surface-container-high: #27272C;
+  --m3-surface-container-highest: #313138;
+}
+
+.dark[data-dynamic="true"] {
+  --m3-primary: #8DD0E1;
+  --m3-on-primary: #003640;
+  --m3-primary-container: #004E5C;
+  --m3-on-primary-container: #BBEBF7;
+  --m3-secondary: #B2CAD1;
+  --m3-secondary-container: #344A50;
+  --m3-on-secondary-container: #CEE6ED;
+  --m3-error: #FFB4AB;
+  --m3-on-error: #690005;
+  --m3-background: #0F1416;
+  --m3-on-background: #DEE3E4;
+  --m3-surface: #0F1416;
+  --m3-on-surface: #DEE3E4;
+  --m3-on-surface-variant: #C0C8CB;
+  --m3-outline: #8A9295;
+  --m3-outline-variant: #40484B;
+  --m3-surface-container-low: #171D1E;
+  --m3-surface-container: #1B2122;
+  --m3-surface-container-high: #262B2D;
+  --m3-surface-container-highest: #303638;
+}
+
+@layer base {
+  html, body {
+    background-color: var(--m3-surface);
+    color: var(--m3-on-surface);
+    font-family: 'DM Sans', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    transition: background-color 180ms ease, color 180ms ease;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: 'Plus Jakarta Sans', 'DM Sans', system-ui, sans-serif;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Material 3 Expressive segmented list item shapes */
+.m3-card-single {
+  border-radius: 20px;
+}
+.m3-card-first {
+  border-radius: 20px 20px 6px 6px;
+}
+.m3-card-middle {
+  border-radius: 6px;
+}
+.m3-card-last {
+  border-radius: 6px 6px 20px 20px;
+}
+
+/* Custom scrollbar hiding for horizontal button groups */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@keyframes pulse-dot {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.25;
+  }
+}
+
+.animate-rec-dot {
+  animation: pulse-dot 1.7s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
