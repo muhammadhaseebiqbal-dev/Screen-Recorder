@@ -244,7 +244,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </p>
               </div>
             </div>
-            <ChevronRight className="w-4 h-4 shrink-0" style={{ color: 'var(--m3-on-surface-variant)' }} />
+            <ChevronRight className="w-4 h-4 shrink-0 rtl:rotate-180" style={{ color: 'var(--m3-on-surface-variant)' }} />
           </button>
         </div>
       </section>
@@ -720,7 +720,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </p>
             </div>
           </div>
-          <ChevronRight className="w-4 h-4 shrink-0" style={{ color: 'var(--m3-on-surface-variant)' }} />
+          <ChevronRight className="w-4 h-4 shrink-0 rtl:rotate-180" style={{ color: 'var(--m3-on-surface-variant)' }} />
         </button>
       </section>
 
